@@ -35,10 +35,10 @@ STAND_POSE = {'thigh': 62, 'knee': 60}
 # Same sign convention for left and right — operator doesn't mentally flip.
 # Tune live in `bricq holdcal`.
 LEG_OFFSETS = {
-    'front-left':  {'thigh': 0, 'knee': 0},
-    'front-right': {'thigh': 0, 'knee': 0},
-    'back-left':   {'thigh': 0, 'knee': 0},
-    'back-right':  {'thigh': 0, 'knee': 0},
+    'front-left':  {'thigh': -10, 'knee':   0},
+    'front-right': {'thigh': -16, 'knee':   0},
+    'back-left':   {'thigh': -20, 'knee':   0},
+    'back-right':  {'thigh':  -7, 'knee': -16},
 }
 
 # Per-channel calibration offset in degrees, applied inside ServoBus.set_angle.
