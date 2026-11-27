@@ -68,3 +68,25 @@ def test_angle_range_is_signed_degrees():
 
 def test_pulse_width_range_matches_reference_servos():
     assert hardware.PULSE_WIDTH_RANGE == (500, 2500)
+
+
+def test_stand_pose_for_returns_stand_pose_when_leg_has_no_offset():
+    saved = dict(hardware.LEG_OFFSETS['front-right'])
+    hardware.LEG_OFFSETS['front-right'] = {'thigh': 0, 'knee': 0}
+    try:
+        assert hardware.stand_pose_for('front-right') == dict(hardware.STAND_POSE)
+    finally:
+        hardware.LEG_OFFSETS['front-right'] = saved
+
+
+def test_stand_pose_for_applies_per_leg_offset_in_body_frame():
+    saved = dict(hardware.LEG_OFFSETS['front-left'])
+    hardware.LEG_OFFSETS['front-left'] = {'thigh': 3, 'knee': -5}
+    try:
+        expected = {
+            'thigh': hardware.STAND_POSE['thigh'] + 3,
+            'knee':  hardware.STAND_POSE['knee']  - 5,
+        }
+        assert hardware.stand_pose_for('front-left') == expected
+    finally:
+        hardware.LEG_OFFSETS['front-left'] = saved

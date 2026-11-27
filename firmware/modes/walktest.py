@@ -46,15 +46,16 @@ def clamp(angle):
 def leg_angles(leg_name, phase, stride):
     """Return (thigh, knee) servo commands for one leg at a given gait phase.
 
-    Oscillates around STAND_POSE. Knee only lifts (never dips below the pose)
-    using max(0, cos) so the foot clears the ground during swing but stays
-    planted during stance."""
+    Oscillates around the per-leg stand pose (STAND_POSE + LEG_OFFSETS). Knee
+    only lifts (never dips below the pose) using max(0, cos) so the foot clears
+    the ground during swing but stays planted during stance."""
     sign = hardware.LEG_SIGNS[leg_name]
     offset = GAIT_OFFSETS[leg_name]
+    base = hardware.stand_pose_for(leg_name)
     thigh_osc = -stride * math.sin(phase + offset)
     knee_lift = stride * max(0.0, math.cos(phase + offset))
-    thigh = sign * (hardware.STAND_POSE['thigh'] + thigh_osc)
-    knee = sign * (hardware.STAND_POSE['knee'] + knee_lift)
+    thigh = sign * (base['thigh'] + thigh_osc)
+    knee = sign * (base['knee'] + knee_lift)
     return clamp(thigh), clamp(knee)
 
 
@@ -125,8 +126,9 @@ def create_app(bus):
         knees = {}
         for name in legs:
             sign = hardware.LEG_SIGNS[name]
-            thighs[name] = clamp(sign * hardware.STAND_POSE['thigh'])
-            knees[name] = clamp(sign * hardware.STAND_POSE['knee'])
+            base = hardware.stand_pose_for(name)
+            thighs[name] = clamp(sign * base['thigh'])
+            knees[name] = clamp(sign * base['knee'])
         return thighs, knees
 
     def hold_stand_pose(staged=False):

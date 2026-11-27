@@ -28,6 +28,19 @@ LEG_SIGNS = {
 # `bricq stand`. Walk-style modes should oscillate around this pose, not zero.
 STAND_POSE = {'thigh': 62, 'knee': 60}
 
+# Per-leg body-frame offset added on top of STAND_POSE before sign-flip.
+# Compensates for residual mechanical asymmetry once SERVO_TRIMS has pinned
+# each servo's zero: even with perfect zeros, leg-length and linkage variations
+# mean one chosen STAND_POSE won't land all four feet at the same height.
+# Same sign convention for left and right — operator doesn't mentally flip.
+# Tune live in `bricq holdcal`.
+LEG_OFFSETS = {
+    'front-left':  {'thigh': 0, 'knee': 0},
+    'front-right': {'thigh': 0, 'knee': 0},
+    'back-left':   {'thigh': 0, 'knee': 0},
+    'back-right':  {'thigh': 0, 'knee': 0},
+}
+
 # Per-channel calibration offset in degrees, applied inside ServoBus.set_angle.
 # Compensates for however the servo horn landed when you screwed it in: a
 # commanded 0° reaches the same physical joint position across all 8 servos.
@@ -103,3 +116,12 @@ def resolve_leg(name):
     if not all(isinstance(ch, int) for ch in channels.values()):
         raise ValueError('Leg ' + name + ' is not wired yet.')
     return dict(channels)
+
+
+def stand_pose_for(leg_name):
+    """Body-frame STAND_POSE plus this leg's per-leg offset. Pre sign-flip."""
+    offset = LEG_OFFSETS.get(leg_name, {})
+    return {
+        'thigh': STAND_POSE['thigh'] + offset.get('thigh', 0),
+        'knee':  STAND_POSE['knee']  + offset.get('knee',  0),
+    }
