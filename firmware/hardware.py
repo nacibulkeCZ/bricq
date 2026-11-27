@@ -26,7 +26,7 @@ LEG_SIGNS = {
 
 # Whole-body crouch that holds the robot stably on four feet. Tuned live in
 # `bricq stand`. Walk-style modes should oscillate around this pose, not zero.
-STAND_POSE = {'thigh': 62, 'knee': 60}
+STAND_POSE = {'thigh': 50, 'knee': 55}
 
 # Per-leg body-frame offset added on top of STAND_POSE before sign-flip.
 # Compensates for residual mechanical asymmetry once SERVO_TRIMS has pinned
@@ -35,10 +35,10 @@ STAND_POSE = {'thigh': 62, 'knee': 60}
 # Same sign convention for left and right — operator doesn't mentally flip.
 # Tune live in `bricq holdcal`.
 LEG_OFFSETS = {
-    'front-left':  {'thigh': -10, 'knee':   0},
-    'front-right': {'thigh': -16, 'knee':   0},
-    'back-left':   {'thigh': -20, 'knee':   0},
-    'back-right':  {'thigh':  -7, 'knee': -16},
+    'front-left':  {'thigh': 0, 'knee': 0},
+    'front-right': {'thigh': 0, 'knee': 0},
+    'back-left':   {'thigh': 0, 'knee': 0},
+    'back-right':  {'thigh': 0, 'knee': 0},
 }
 
 # Per-channel calibration offset in degrees, applied inside ServoBus.set_angle.
