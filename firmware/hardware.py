@@ -54,8 +54,8 @@ LEG_OFFSETS = {
 # Tune live in `bricq calibrate`.
 SERVO_TRIMS = {0: 14, 2: 0, 4: -3, 6: -14, 9: -16, 11: 20, 13: -8, 15: -13}
 
-ANGLE_RANGE = (-60, 60)
-PULSE_WIDTH_RANGE = (600, 2400)
+ANGLE_RANGE = (-90, 90)
+PULSE_WIDTH_RANGE = (500, 2500)
 
 
 class ServoBus:
@@ -141,16 +141,17 @@ _PERSIST_LOCK = _Lock()
 
 
 def persist():
-    """Rewrite the in-source literals for LEGS, SERVO_TRIMS, LEG_OFFSETS and
-    STAND_POSE from the current module state so a restart loads the same
-    values. Atomic (tmp + os.replace). Called from tuning modes after each
-    change."""
+    """Rewrite the in-source literals for LEGS, LEG_SIGNS, SERVO_TRIMS,
+    LEG_OFFSETS and STAND_POSE from the current module state so a restart
+    loads the same values. Atomic (tmp + os.replace). Called from tuning
+    modes after each change."""
     if not PERSIST_ENABLED:
         return
     with _PERSIST_LOCK:
         with open(_SOURCE_PATH, 'r', encoding='utf-8') as f:
             text = f.read()
         text = _rewrite_legs(text)
+        text = _rewrite_leg_signs(text)
         text = _rewrite_servo_trims(text)
         text = _rewrite_leg_offsets(text)
         text = _rewrite_stand_pose(text)
@@ -169,6 +170,16 @@ def _rewrite_legs(text):
                      % (prefix, channels['knee'], channels['thigh']))
     lines.append('}')
     return _replace_block(text, 'LEGS', '\n'.join(lines), multiline=True)
+
+
+def _rewrite_leg_signs(text):
+    width = max(len(name) for name in LEG_SIGNS)
+    lines = ['LEG_SIGNS = {']
+    for name, sign in LEG_SIGNS.items():
+        prefix = ("'%s':" % name).ljust(width + 4)
+        lines.append("    %s %+d," % (prefix, sign))
+    lines.append('}')
+    return _replace_block(text, 'LEG_SIGNS', '\n'.join(lines), multiline=True)
 
 
 def _rewrite_leg_offsets(text):
