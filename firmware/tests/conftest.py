@@ -14,7 +14,25 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hardware  # noqa: E402
 import manager  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _disable_hardware_persist(monkeypatch):
+    """Keep /pose, /trim, /offset, /remap routes from rewriting hardware.py."""
+    monkeypatch.setattr(hardware, 'PERSIST_ENABLED', False)
+
+
+@pytest.fixture(autouse=True)
+def _reset_calibration_to_neutral(monkeypatch):
+    """Tests compare raw commanded angles against bus positions, so a tuned
+    hardware.py (non-zero trims/offsets) would skew results. Reset per test."""
+    monkeypatch.setattr(hardware, 'SERVO_TRIMS',
+                        {ch: 0 for ch in hardware.SERVO_TRIMS})
+    monkeypatch.setattr(hardware, 'LEG_OFFSETS',
+                        {name: {'thigh': 0, 'knee': 0}
+                         for name in hardware.LEG_OFFSETS})
 
 
 @pytest.fixture

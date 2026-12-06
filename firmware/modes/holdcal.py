@@ -4,8 +4,8 @@ Even with `bricq calibrate` pinning each servo's zero, mechanical asymmetry
 (leg length, linkage slop) means one chosen STAND_POSE won't land all four
 feet at the same height. This mode holds the stand pose and lets you nudge
 each leg's thigh and knee by a small body-frame offset until the body sits
-level on all four feet. Copy the final dict into hardware.LEG_OFFSETS so
-`bricq walktest` oscillates around a pose that actually stands."""
+level on all four feet. Each slider change writes back to hardware.LEG_OFFSETS
+automatically — walktest picks up the new offsets on next launch."""
 import json
 import math
 import os
@@ -75,7 +75,6 @@ def create_app(bus):
                  'knee_offset': offsets[name]['knee']}
                 for name, channels in legs.items()
             ],
-            'offsets_dict_literal': _format_offsets_dict(offsets),
         }
 
     def parse_offset(value):
@@ -119,6 +118,7 @@ def create_app(bus):
             hardware.LEG_OFFSETS[leg][joint] = value
             if engaged['value']:
                 write_leg(leg)
+            hardware.persist()
             return jsonify(snapshot())
 
     @app.post('/release')
@@ -153,17 +153,6 @@ def release_all(app):
         engaged['value'] = False
 
 
-def _format_offsets_dict(offsets):
-    """Pretty-print the LEG_OFFSETS dict for copy-paste into hardware.py."""
-    lines = ['LEG_OFFSETS = {']
-    for name in ('front-left', 'front-right', 'back-left', 'back-right'):
-        entry = offsets.get(name, {'thigh': 0, 'knee': 0})
-        lines.append("    '%s': {'thigh': %d, 'knee': %d}," %
-                     (name, entry['thigh'], entry['knee']))
-    lines.append('}')
-    return '\n'.join(lines)
-
-
 _PAGE = r'''<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -173,21 +162,15 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:760px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:20px;margin:16px 0}h2{margin-top:0}h3{margin:12px 0 4px}output{display:inline-block;font-size:18px;font-weight:700;margin:4px 0}input[type=range]{width:100%;margin:6px 0 2px;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da;font-size:12px}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 20px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}pre{background:#0b1220;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px;user-select:all}.hint{font-size:14px}.joint{margin:10px 0 14px}
 </style>
 <h1>Hold-pose calibration</h1>
-<p>Click <b>Engage stand pose</b> — the robot holds <code id="pose"></code> on all four legs. Then nudge each leg's thigh/knee until the body sits level. Copy the dict at the bottom into <code>hardware.LEG_OFFSETS</code>.</p>
+<p>Click <b>Engage stand pose</b> — the robot holds <code id="pose"></code> on all four legs. Then nudge each leg's thigh/knee until the body sits level. Every change is saved to <code>hardware.LEG_OFFSETS</code> automatically.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <button id="engage-btn" type="button">Engage stand pose</button>
 <button id="release-btn" class="danger" type="button">Release (E-STOP)</button>
 </section>
 <main id="legs"></main>
-<section>
-<h2>Current offsets dict</h2>
-<pre id="dict-output">LEG_OFFSETS = {...}</pre>
-<p class="hint">Triple-click the block to select it, then paste into <code>firmware/hardware.py</code>.</p>
-</section>
 <script>
 const status=document.getElementById('status');
-const dictOutput=document.getElementById('dict-output');
 const engageBtn=document.getElementById('engage-btn');
 const releaseBtn=document.getElementById('release-btn');
 const poseEl=document.getElementById('pose');
@@ -197,7 +180,6 @@ let busy=false;
 function fmt(a){return `${a>0?'+':''}${a}°`}
 function show(data){
   poseEl.textContent=`thigh ${fmt(data.stand_pose.thigh)}, knee ${fmt(data.stand_pose.knee)}`;
-  dictOutput.textContent=data.offsets_dict_literal;
   engageBtn.disabled=false;
   engageBtn.textContent=data.engaged?'Re-engage stand pose':'Engage stand pose';
   for(const leg of data.legs){

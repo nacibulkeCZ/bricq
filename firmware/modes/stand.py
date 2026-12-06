@@ -2,9 +2,8 @@
 
 Two sliders (thigh, knee) drive all four legs simultaneously. Left-side legs
 receive a sign flip so the physically mirrored servos agree with the commanded
-body angle. The intended workflow is: run `bricq stand`, drag the sliders until
-the robot balances on all four feet, write down the numbers, and bake them into
-a STAND_POSE constant that walk-style modes can oscillate around."""
+body angle. Each slider change writes back to hardware.STAND_POSE on disk, so
+walk-style modes immediately oscillate around the latest pose."""
 import json
 import math
 import os
@@ -75,7 +74,9 @@ def create_app(bus):
                    for key in ('thigh', 'knee') if key in data}
         with lock:
             pose.update(updates)
+            hardware.STAND_POSE.update(updates)
             apply_pose()
+            hardware.persist()
             return jsonify(snapshot())
 
     @app.post('/release')
@@ -116,20 +117,20 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:36px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:20px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}
 </style>
 <h1>Stand pose</h1>
-<p>Drag sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Write the final numbers down — they'll be baked into <code>hardware.STAND_POSE</code> for the walk test.</p>
+<p>Drag sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Each change is saved to <code>hardware.STAND_POSE</code> automatically — walktest picks it up on next launch.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <h2>Thigh</h2>
 <output id="thigh-value" for="thigh-slider">0°</output>
-<input id="thigh-slider" aria-label="Thigh angle" type="range" min="-90" max="90" step="1" value="0">
-<div class="ends"><span>−90°</span><span>0°</span><span>+90°</span></div>
+<input id="thigh-slider" aria-label="Thigh angle" type="range" min="-60" max="60" step="1" value="0">
+<div class="ends"><span>−60°</span><span>0°</span><span>+60°</span></div>
 <p class="hint">Positive swings the leg forward. Stand pose usually wants this near 0.</p>
 </section>
 <section>
 <h2>Knee</h2>
 <output id="knee-value" for="knee-slider">0°</output>
-<input id="knee-slider" aria-label="Knee angle" type="range" min="-90" max="90" step="1" value="0">
-<div class="ends"><span>−90°</span><span>0°</span><span>+90°</span></div>
+<input id="knee-slider" aria-label="Knee angle" type="range" min="-60" max="60" step="1" value="0">
+<div class="ends"><span>−60°</span><span>0°</span><span>+60°</span></div>
 <p class="hint">Negative bends the knee forward (tuck). Stand pose wants this negative to lower the body.</p>
 </section>
 <section>

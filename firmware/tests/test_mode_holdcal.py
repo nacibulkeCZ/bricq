@@ -63,7 +63,6 @@ def test_offset_updates_hardware_and_responds_with_new_dict(client):
     fr = next(leg for leg in body['legs'] if leg['leg'] == 'front-right')
     assert fr['thigh_offset'] == 5
     assert hardware.LEG_OFFSETS['front-right']['thigh'] == 5
-    assert "'front-right': {'thigh': 5, 'knee': 0}" in body['offsets_dict_literal']
 
 
 def test_offset_moves_servo_live_only_when_engaged(client, bus):
@@ -111,16 +110,6 @@ def test_offset_rejects_unknown_joint(client):
 def test_offset_rejects_boolean(client):
     response = client.post('/offset', json={'leg': 'front-right', 'joint': 'thigh', 'offset': True})
     assert response.status_code == 400
-
-
-def test_offsets_dict_literal_is_python_parseable(client):
-    client.post('/offset', json={'leg': 'front-right', 'joint': 'thigh', 'offset': 5})
-    client.post('/offset', json={'leg': 'back-left',   'joint': 'knee',  'offset': -3})
-    literal = client.get('/state').get_json()['offsets_dict_literal']
-    namespace = {}
-    exec(literal, namespace)
-    assert namespace['LEG_OFFSETS']['front-right']['thigh'] == 5
-    assert namespace['LEG_OFFSETS']['back-left']['knee'] == -3
 
 
 def test_health_reports_holdcal_mode_and_armed_follows_engage(client):

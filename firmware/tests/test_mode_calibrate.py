@@ -51,7 +51,6 @@ def test_trim_update_writes_to_hardware_and_responds_with_new_dict(client):
     channel_zero = next(s for s in body['servos'] if s['channel'] == 0)
     assert channel_zero['trim'] == 7
     assert hardware.SERVO_TRIMS[0] == 7
-    assert '0: 7' in body['trim_dict_literal']
 
 
 def test_trim_update_applies_live_only_when_servo_is_engaged(client, bus):
@@ -100,16 +99,6 @@ def test_trim_rejects_boolean(client):
 def test_trim_rejects_unknown_channel(client):
     response = client.post('/trim', json={'channel': 99, 'trim': 0})
     assert response.status_code == 400
-
-
-def test_trim_dict_literal_is_python_parseable(client):
-    client.post('/trim', json={'channel': 0, 'trim': 7})
-    client.post('/trim', json={'channel': 9, 'trim': -3})
-    literal = client.get('/state').get_json()['trim_dict_literal']
-    namespace = {}
-    exec(literal, namespace)
-    assert namespace['SERVO_TRIMS'][0] == 7
-    assert namespace['SERVO_TRIMS'][9] == -3
 
 
 def test_health_reports_calibrate_mode(client):
