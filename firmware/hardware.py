@@ -45,7 +45,7 @@ LEG_OFFSETS = {
 # Compensates for however the servo horn landed when you screwed it in: a
 # commanded 0° reaches the same physical joint position across all 8 servos.
 # Tune live in `bricq calibrate`.
-SERVO_TRIMS = {0: 0, 2: 0, 4: 0, 6: 0, 9: 0, 11: 0, 13: 0, 15: 0}
+SERVO_TRIMS = {0: 14, 2: 0, 4: -3, 6: -14, 9: -16, 11: 20, 13: -8, 15: -13}
 
 ANGLE_RANGE = (-60, 60)
 PULSE_WIDTH_RANGE = (600, 2400)
