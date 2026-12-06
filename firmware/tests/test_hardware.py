@@ -63,11 +63,11 @@ def test_default_bus_returns_fake_when_adafruit_unavailable(monkeypatch):
 
 
 def test_angle_range_is_signed_degrees():
-    assert hardware.ANGLE_RANGE == (-90, 90)
+    assert hardware.ANGLE_RANGE == (-60, 60)
 
 
 def test_pulse_width_range_matches_reference_servos():
-    assert hardware.PULSE_WIDTH_RANGE == (500, 2500)
+    assert hardware.PULSE_WIDTH_RANGE == (600, 2400)
 
 
 def test_stand_pose_for_returns_stand_pose_when_leg_has_no_offset():
