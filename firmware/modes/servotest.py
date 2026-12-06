@@ -4,9 +4,9 @@ Pick servos to arm one at a time; each armed servo sweeps sinusoidally in sync
 with the others. Synchronised motion means peak torque (and peak current) hits
 every active servo at the same instant — that's the worst-case spike you're
 trying to see on a multimeter / bench supply as you ramp from 1 to 8 servos."""
-import json
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -23,19 +23,27 @@ PERIOD_RANGE = (0.4, 3.0)
 DEFAULT_AMPLITUDE = 40
 DEFAULT_PERIOD = 1.2
 TICK = 0.03
+HARDWARE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hardware.py')
 
 
 def create_app(bus):
-    legs = {name: hardware.resolve_leg(name) for name in hardware.LEG_SIGNS}
     panel = []
-    for leg_name, channels in legs.items():
-        for joint in ('thigh', 'knee'):
-            panel.append({'channel': channels[joint],
-                          'leg': leg_name,
-                          'joint': joint})
-    panel.sort(key=lambda entry: entry['channel'])
+    active = {}
 
-    active = {entry['channel']: False for entry in panel}
+    def rebuild_panel():
+        panel.clear()
+        for leg_name in hardware.LEG_SIGNS:
+            channels = hardware.resolve_leg(leg_name)
+            for joint in ('thigh', 'knee'):
+                panel.append({'channel': channels[joint],
+                              'leg': leg_name,
+                              'joint': joint})
+        panel.sort(key=lambda entry: entry['channel'])
+        active.clear()
+        active.update({entry['channel']: False for entry in panel})
+
+    rebuild_panel()
     params = {'amplitude': DEFAULT_AMPLITUDE, 'period': DEFAULT_PERIOD}
     driver = {'thread': None, 'stop': None}
     lock = Lock()
@@ -164,13 +172,61 @@ def create_app(bus):
         with lock:
             return jsonify(snapshot())
 
+    @app.post('/center')
+    def _center():
+        with lock:
+            for channel in active:
+                active[channel] = False
+        stop_driver()
+        with lock:
+            for channel in active:
+                bus.set_angle(channel, 0)
+            return jsonify(snapshot())
+
+    @app.post('/remap')
+    def _remap():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ValueError('Expected a JSON object.')
+        leg = data.get('leg')
+        joint = data.get('joint')
+        channel = data.get('channel')
+        if leg not in hardware.LEGS:
+            raise ValueError('Unknown leg: ' + str(leg))
+        if joint not in ('knee', 'thigh'):
+            raise ValueError('Joint must be "knee" or "thigh".')
+        if (isinstance(channel, bool) or not isinstance(channel, int)
+                or not 0 <= channel <= 15):
+            raise ValueError('Channel must be an integer 0-15.')
+        with lock:
+            old_channel = hardware.LEGS[leg][joint]
+            if channel == old_channel:
+                return jsonify(snapshot())
+            stop_driver()
+            swap_with = None
+            for other_leg, chans in hardware.LEGS.items():
+                for other_joint, ch in chans.items():
+                    if (other_leg, other_joint) != (leg, joint) and ch == channel:
+                        swap_with = (other_leg, other_joint)
+                        break
+                if swap_with:
+                    break
+            bus.release(old_channel)
+            bus.release(channel)
+            hardware.LEGS[leg][joint] = channel
+            if swap_with:
+                hardware.LEGS[swap_with[0]][swap_with[1]] = old_channel
+            rebuild_panel()
+            _persist_hardware()
+            return jsonify(snapshot())
+
     @app.get('/health')
     def _health():
         return jsonify({'healthy': True, 'armed': True, 'mode': 'servotest'})
 
     @app.get('/')
     def _index():
-        return Response(_render(panel), mimetype='text/html')
+        return Response(_PAGE, mimetype='text/html')
 
     return app
 
@@ -191,8 +247,50 @@ def release_all(app):
             bus.release(channel)
 
 
-def _render(panel):
-    return _PAGE.replace('__PANEL__', json.dumps(panel))
+def _persist_hardware():
+    """Rewrite LEGS and SERVO_TRIMS in hardware.py to match in-memory state."""
+    with open(HARDWARE_PATH, 'r', encoding='utf-8') as f:
+        text = f.read()
+
+    name_width = max(len(name) for name in hardware.LEGS)
+    legs_lines = ['LEGS = {']
+    for name, channels in hardware.LEGS.items():
+        prefix = ("'%s':" % name).ljust(name_width + 4)
+        legs_lines.append("    %s {'knee': %d, 'thigh': %d},"
+                          % (prefix, channels['knee'], channels['thigh']))
+    legs_lines.append('}')
+    legs_block = '\n'.join(legs_lines)
+
+    text, n = re.subn(
+        r'^LEGS = \{\n(?:    .*\n)+\}',
+        lambda _: legs_block,
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n != 1:
+        raise RuntimeError('Could not locate LEGS block in hardware.py')
+
+    all_channels = sorted(
+        {ch for leg in hardware.LEGS.values() for ch in leg.values()})
+    new_trims = {ch: hardware.SERVO_TRIMS.get(ch, 0) for ch in all_channels}
+    hardware.SERVO_TRIMS.clear()
+    hardware.SERVO_TRIMS.update(new_trims)
+    trims_body = ', '.join('%d: %d' % (ch, new_trims[ch]) for ch in all_channels)
+    text, n = re.subn(
+        r'^SERVO_TRIMS = \{[^\n]*\}',
+        'SERVO_TRIMS = {' + trims_body + '}',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n != 1:
+        raise RuntimeError('Could not locate SERVO_TRIMS line in hardware.py')
+
+    tmp = HARDWARE_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(tmp, HARDWARE_PATH)
 
 
 _PAGE = r'''<!doctype html>
@@ -201,7 +299,7 @@ _PAGE = r'''<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BRICQ servotest</title>
 <style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:20px;margin:16px 0}h2{margin-top:0}output{display:block;font-size:20px;font-weight:700;margin:8px 0}input[type=range]{width:100%;margin:10px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da;font-size:13px}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 20px;margin-top:6px;margin-right:8px;cursor:pointer}button.on{background:#16a34a}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}#count{font-size:40px;font-weight:800;color:#60a5fa}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #34455d}.row:first-child{border-top:0}.label{font-weight:600}.sub{color:#bac8da;font-size:13px}
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:20px;margin:16px 0}h2{margin-top:0}output{display:block;font-size:20px;font-weight:700;margin:8px 0}input[type=range]{width:100%;margin:10px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da;font-size:13px}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 20px;margin-top:6px;margin-right:8px;cursor:pointer}button.on{background:#16a34a}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}#count{font-size:40px;font-weight:800;color:#60a5fa}.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid #34455d}.row:first-child{border-top:0}.label{font-weight:600}.sub{color:#bac8da;font-size:13px;display:flex;align-items:center;gap:6px;margin-top:4px}select{font:inherit;background:#0f172a;color:#edf2fa;border:1px solid #34455d;border-radius:6px;padding:4px 8px}
 </style>
 <h1>Servo load test</h1>
 <p>Arm servos one at a time and watch your meter. Every active servo sweeps in sync, so their current spikes coincide — exactly the worst case you want to measure.</p>
@@ -209,6 +307,7 @@ _PAGE = r'''<!doctype html>
 <section>
 <output>Active servos: <span id="count">0</span> / 8</output>
 <button id="stop-btn" class="danger" type="button">Stop &amp; release all</button>
+<button id="center-btn" type="button">Center all at 0°</button>
 </section>
 <section>
 <h2>Sweep shape</h2>
@@ -219,18 +318,38 @@ _PAGE = r'''<!doctype html>
 <input id="period-slider" aria-label="Sweep period in seconds" type="range" min="0.4" max="3.0" step="0.1" value="1.2">
 <div class="ends"><span>0.4 s</span><span>fast ↔ slow</span><span>3.0 s</span></div>
 </section>
-<main id="servos"></main>
+<main id="servos"><section id="servo-section"><h2>Servos</h2><p class="sub" style="margin:0 0 4px">Change the channel dropdown after moving a wire — it'll swap with whichever leg was on that channel and save to hardware.py.</p></section></main>
 <script>
-const panel=__PANEL__;
 const status=document.getElementById('status');
 const count=document.getElementById('count');
 const stopBtn=document.getElementById('stop-btn');
+const centerBtn=document.getElementById('center-btn');
 const ampSlider=document.getElementById('amp-slider');
 const ampValue=document.getElementById('amp-value');
 const periodSlider=document.getElementById('period-slider');
 const periodValue=document.getElementById('period-value');
+const servoSection=document.getElementById('servo-section');
 let busy=false;
 let paramsSending=false;
+let panelKey='';
+function renderRows(servos){
+  const key=servos.map(s=>`${s.leg}|${s.joint}|${s.channel}`).join(',');
+  if(key===panelKey)return;
+  panelKey=key;
+  servoSection.querySelectorAll('.row').forEach(r=>r.remove());
+  for(const entry of servos){
+    const row=document.createElement('div');
+    row.className='row';
+    const options=Array.from({length:16},(_,i)=>`<option value="${i}"${i===entry.channel?' selected':''}>${i}</option>`).join('');
+    row.innerHTML=`<div><div class="label">${entry.leg} · ${entry.joint}</div><div class="sub">channel <select aria-label="Channel for ${entry.leg} ${entry.joint}">${options}</select></div></div>
+      <button id="btn${entry.channel}" type="button">Start</button>`;
+    const select=row.querySelector('select');
+    select.addEventListener('change',()=>remap(entry.leg,entry.joint,Number(select.value)));
+    const btn=row.querySelector('button');
+    btn.addEventListener('click',()=>toggle(entry.channel,!btn.classList.contains('on')));
+    servoSection.appendChild(row);
+  }
+}
 function show(data){
   count.textContent=data.active_count;
   if(document.activeElement!==ampSlider&&!paramsSending){
@@ -241,8 +360,10 @@ function show(data){
     periodSlider.value=data.period;
     periodValue.textContent=`Period: ${data.period.toFixed(2)} s`;
   }
+  renderRows(data.servos);
   for(const servo of data.servos){
     const btn=document.getElementById('btn'+servo.channel);
+    if(!btn)continue;
     btn.textContent=servo.active?'Stop':'Start';
     btn.classList.toggle('on',servo.active);
   }
@@ -289,27 +410,46 @@ async function stopAll(){
     status.textContent=`Stop failed: ${error.message}`;
   }finally{stopBtn.disabled=false;}
 }
+async function centerAll(){
+  centerBtn.disabled=true;
+  try{
+    const response=await fetch('/center',{method:'POST'});
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Center failed');
+    show(data);
+    status.textContent='All centered at 0°. Servos are holding — hit Stop to release.';
+  }catch(error){
+    status.textContent=`Center failed: ${error.message}`;
+  }finally{centerBtn.disabled=false;}
+}
+async function remap(leg,joint,channel){
+  if(busy)return;
+  busy=true;
+  try{
+    const response=await fetch('/remap',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({leg,joint,channel})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Remap failed');
+    show(data);
+    status.textContent=`${leg} ${joint} → ch${channel}. Saved to hardware.py.`;
+  }catch(error){
+    status.textContent=`Remap failed: ${error.message}`;
+    try{
+      const r=await fetch('/state',{cache:'no-store'});
+      if(r.ok){panelKey='';show(await r.json());}
+    }catch(_){}
+  }finally{busy=false;}
+}
 ampSlider.addEventListener('input',()=>{ampValue.textContent=`Amplitude: ${ampSlider.value}°`;});
 periodSlider.addEventListener('input',()=>{periodValue.textContent=`Period: ${Number(periodSlider.value).toFixed(2)} s`;});
 ampSlider.addEventListener('change',sendParams);
 periodSlider.addEventListener('change',sendParams);
 stopBtn.addEventListener('click',stopAll);
+centerBtn.addEventListener('click',centerAll);
 (async()=>{
   try{
-    const section=document.createElement('section');
-    section.innerHTML='<h2>Servos</h2>';
-    for(const entry of panel){
-      const row=document.createElement('div');
-      row.className='row';
-      row.innerHTML=`<div><div class="label">${entry.leg} · ${entry.joint}</div><div class="sub">channel ${entry.channel}</div></div>
-        <button id="btn${entry.channel}" type="button">Start</button>`;
-      row.querySelector('button').addEventListener('click',()=>{
-        const btn=document.getElementById('btn'+entry.channel);
-        toggle(entry.channel,!btn.classList.contains('on'));
-      });
-      section.appendChild(row);
-    }
-    document.getElementById('servos').appendChild(section);
     const response=await fetch('/state',{cache:'no-store'});
     if(!response.ok)throw Error('Could not load state');
     show(await response.json());
