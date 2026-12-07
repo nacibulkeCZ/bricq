@@ -6,6 +6,7 @@ every active servo at the same instant — that's the worst-case spike you're
 trying to see on a multimeter / bench supply as you ramp from 1 to 8 servos."""
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -22,6 +23,8 @@ PERIOD_RANGE = (0.4, 3.0)
 DEFAULT_AMPLITUDE = 40
 DEFAULT_PERIOD = 1.2
 TICK = 0.03
+HARDWARE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hardware.py')
 
 
 def create_app(bus):
@@ -220,7 +223,7 @@ def create_app(bus):
             hardware.SERVO_TRIMS[old_channel] = new_trim
             hardware.SERVO_TRIMS[channel] = old_trim
             rebuild_panel()
-            hardware.persist()
+            _persist_hardware()
             return jsonify(snapshot())
 
     @app.get('/health')
@@ -248,6 +251,52 @@ def release_all(app):
         for channel in active:
             active[channel] = False
             bus.release(channel)
+
+
+def _persist_hardware():
+    """Rewrite LEGS and SERVO_TRIMS in hardware.py to match in-memory state."""
+    with open(HARDWARE_PATH, 'r', encoding='utf-8') as f:
+        text = f.read()
+
+    name_width = max(len(name) for name in hardware.LEGS)
+    legs_lines = ['LEGS = {']
+    for name, channels in hardware.LEGS.items():
+        prefix = ("'%s':" % name).ljust(name_width + 4)
+        legs_lines.append("    %s {'knee': %d, 'thigh': %d},"
+                          % (prefix, channels['knee'], channels['thigh']))
+    legs_lines.append('}')
+    legs_block = '\n'.join(legs_lines)
+
+    text, n = re.subn(
+        r'^LEGS = \{\n(?:    .*\n)+\}',
+        lambda _: legs_block,
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n != 1:
+        raise RuntimeError('Could not locate LEGS block in hardware.py')
+
+    all_channels = sorted(
+        {ch for leg in hardware.LEGS.values() for ch in leg.values()})
+    new_trims = {ch: hardware.SERVO_TRIMS.get(ch, 0) for ch in all_channels}
+    hardware.SERVO_TRIMS.clear()
+    hardware.SERVO_TRIMS.update(new_trims)
+    trims_body = ', '.join('%d: %d' % (ch, new_trims[ch]) for ch in all_channels)
+    text, n = re.subn(
+        r'^SERVO_TRIMS = \{[^\n]*\}',
+        'SERVO_TRIMS = {' + trims_body + '}',
+        text,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n != 1:
+        raise RuntimeError('Could not locate SERVO_TRIMS line in hardware.py')
+
+    tmp = HARDWARE_PATH + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        f.write(text)
+    os.replace(tmp, HARDWARE_PATH)
 
 
 _PAGE = r'''<!doctype html>

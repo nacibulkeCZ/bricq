@@ -3,8 +3,8 @@
 When you screw a servo into the leg, the horn lands at an arbitrary rotation.
 "0° in code" then means a different physical joint position for every servo.
 This mode lets you adjust a per-channel trim offset live until a commanded 0°
-puts every leg in the same canonical position. Each slider change is saved to
-hardware.SERVO_TRIMS automatically."""
+puts every leg in the same canonical position. Copy the final dict into
+hardware.SERVO_TRIMS."""
 import json
 import math
 import os
@@ -64,6 +64,7 @@ def create_app(bus):
                 'trim': trims[entry['channel']],
                 'commanded': commanded[entry['channel']],
             } for entry in panel],
+            'trim_dict_literal': _format_trim_dict(trims),
         }
 
     def parse_trim(value):
@@ -97,7 +98,6 @@ def create_app(bus):
             trims[channel] = trim
             hardware.SERVO_TRIMS[channel] = trim
             apply_trim_live(channel)
-            hardware.persist()
             return jsonify(snapshot())
 
     @app.post('/zero-all')
@@ -136,6 +136,13 @@ def release_all(app):
             bus.release(channel)
 
 
+def _format_trim_dict(trims):
+    """Pretty-print the trim dict for copy-paste into hardware.py."""
+    items = ', '.join('%d: %d' % (ch, trim)
+                      for ch, trim in sorted(trims.items()))
+    return 'SERVO_TRIMS = {' + items + '}'
+
+
 def _render(panel):
     return _PAGE.replace('__PANEL__', json.dumps(panel))
 
@@ -149,21 +156,28 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:20px;margin:16px 0}h2{margin-top:0}output{display:block;font-size:22px;font-weight:700;margin:10px 0}input[type=range]{width:100%;margin:12px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da;font-size:13px}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 20px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}pre{background:#0b1220;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px;user-select:all}.hint{font-size:14px}
 </style>
 <h1>Servo trim calibration</h1>
-<p>Click <b>Zero all</b>, then nudge each trim until the leg is in its canonical position (all four legs pointing the same way). Every change is saved to <code>hardware.SERVO_TRIMS</code> automatically.</p>
+<p>Click <b>Zero all</b>, then nudge each trim until the leg is in its canonical position (all four legs pointing the same way). When happy, copy the dict at the bottom into <code>hardware.SERVO_TRIMS</code>.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <button id="zero-btn" type="button">Zero all servos</button>
 <button id="release-btn" class="danger" type="button">Release (E-STOP)</button>
 </section>
 <main id="servos"></main>
+<section>
+<h2>Current trim dict</h2>
+<pre id="dict-output">SERVO_TRIMS = {...}</pre>
+<p class="hint">Triple-click the block to select it, then paste into <code>firmware/hardware.py</code>.</p>
+</section>
 <script>
 const panel=__PANEL__;
 const status=document.getElementById('status');
+const dictOutput=document.getElementById('dict-output');
 const zeroBtn=document.getElementById('zero-btn');
 const releaseBtn=document.getElementById('release-btn');
 let busy=false;
 function fmt(a){return a===null?'—':`${a>0?'+':''}${a}°`}
 function show(data){
+  dictOutput.textContent=data.trim_dict_literal;
   for(const servo of data.servos){
     const slider=document.getElementById('slider'+servo.channel);
     const value=document.getElementById('value'+servo.channel);
