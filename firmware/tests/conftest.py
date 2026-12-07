@@ -27,14 +27,12 @@ def _disable_hardware_persist(monkeypatch):
 @pytest.fixture(autouse=True)
 def _reset_calibration_to_neutral(monkeypatch):
     """Tests compare raw commanded angles against bus positions, so a tuned
-    hardware.py (non-zero trims/offsets, flipped signs) would skew results.
-    Reset per test."""
+    hardware.py (non-zero trims/offsets) would skew results. Reset per test."""
     monkeypatch.setattr(hardware, 'SERVO_TRIMS',
                         {ch: 0 for ch in hardware.SERVO_TRIMS})
     monkeypatch.setattr(hardware, 'LEG_OFFSETS',
                         {name: {'thigh': 0, 'knee': 0}
                          for name in hardware.LEG_OFFSETS})
-    monkeypatch.setattr(hardware, 'LEG_SIGNS', dict(hardware.LEG_SIGNS))
 
 
 @pytest.fixture
