@@ -204,20 +204,29 @@ def create_app(bus):
             raise ValueError('Unknown servo slot.')
         channel = parse_channel(data.get('channel'))
         with lock:
-            # Reject collisions with any other slot's channel; rewiring is a
-            # one-to-one map, two slots can't share a PWM channel.
-            for other_leg, joints in legs.items():
-                for other_joint, other_channel in joints.items():
-                    if other_channel == channel and (other_leg, other_joint) != (leg_name, joint):
-                        raise ValueError(
-                            'Channel %d is already assigned to %s/%s.'
-                            % (channel, other_leg, other_joint))
             old_channel = legs[leg_name][joint]
             if old_channel == channel:
                 return jsonify(snapshot())
-            # Release the old channel so a previously-armed servo doesn't keep
-            # twitching on the wire we just un-mapped.
+            # If the target channel is already owned by some other slot, swap
+            # the two slots' channels instead of rejecting — the whole 8-slot
+            # mapping is already dense, so every pick collides otherwise, and
+            # swapping keeps the one-to-one wiring intact.
+            partner = None
+            for other_leg, joints in legs.items():
+                for other_joint, other_channel in joints.items():
+                    if other_channel == channel and (other_leg, other_joint) != (leg_name, joint):
+                        partner = (other_leg, other_joint)
+                        break
+                if partner is not None:
+                    break
+            # Release both wires so a previously-armed servo doesn't keep
+            # twitching on a channel we just re-pointed at a different joint.
             bus.release(old_channel)
+            if partner is not None:
+                bus.release(channel)
+                p_leg, p_joint = partner
+                legs[p_leg][p_joint] = old_channel
+                hardware.LEGS[p_leg][p_joint] = old_channel
             legs[leg_name][joint] = channel
             hardware.LEGS[leg_name][joint] = channel
             return jsonify(snapshot())
