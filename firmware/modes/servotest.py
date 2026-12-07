@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware  # noqa: E402
 
 
-AMPLITUDE_RANGE = (5, 60)
+AMPLITUDE_RANGE = (5, 80)
 PERIOD_RANGE = (0.4, 3.0)
 DEFAULT_AMPLITUDE = 40
 DEFAULT_PERIOD = 1.2
@@ -312,8 +312,8 @@ _PAGE = r'''<!doctype html>
 <section>
 <h2>Sweep shape</h2>
 <output id="amp-value" for="amp-slider">Amplitude: 40°</output>
-<input id="amp-slider" aria-label="Sweep amplitude in degrees" type="range" min="5" max="60" step="1" value="40">
-<div class="ends"><span>5°</span><span>small ↔ big</span><span>60°</span></div>
+<input id="amp-slider" aria-label="Sweep amplitude in degrees" type="range" min="5" max="80" step="1" value="40">
+<div class="ends"><span>5°</span><span>small ↔ big</span><span>80°</span></div>
 <output id="period-value" for="period-slider">Period: 1.20 s</output>
 <input id="period-slider" aria-label="Sweep period in seconds" type="range" min="0.4" max="3.0" step="0.1" value="1.2">
 <div class="ends"><span>0.4 s</span><span>fast ↔ slow</span><span>3.0 s</span></div>

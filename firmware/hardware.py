@@ -47,8 +47,8 @@ LEG_OFFSETS = {
 # Tune live in `bricq calibrate`.
 SERVO_TRIMS = {0: 0, 2: 0, 4: 0, 6: 0, 9: 0, 11: 0, 13: 0, 15: 0}
 
-ANGLE_RANGE = (-60, 60)
-PULSE_WIDTH_RANGE = (600, 2400)
+ANGLE_RANGE = (-90, 90)
+PULSE_WIDTH_RANGE = (500, 2500)
 
 
 class ServoBus:
