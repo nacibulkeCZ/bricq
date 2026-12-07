@@ -216,12 +216,6 @@ def create_app(bus):
             hardware.LEGS[leg][joint] = channel
             if swap_with:
                 hardware.LEGS[swap_with[0]][swap_with[1]] = old_channel
-            # Trim follows the servo (it's a horn-mounting offset), not the
-            # channel. Moving a wire carries the trim to the new channel.
-            old_trim = hardware.SERVO_TRIMS.get(old_channel, 0)
-            new_trim = hardware.SERVO_TRIMS.get(channel, 0)
-            hardware.SERVO_TRIMS[old_channel] = new_trim
-            hardware.SERVO_TRIMS[channel] = old_trim
             rebuild_panel()
             _persist_hardware()
             return jsonify(snapshot())
