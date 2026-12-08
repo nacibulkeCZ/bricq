@@ -162,7 +162,7 @@ def _save_config(config):
 
 
 def _apply_config():
-    """Override LEGS and STAND_POSE from the calibration file (if any)."""
+    """Override LEGS, LEG_SIGNS, and STAND_POSE from the calibration file (if any)."""
     config = _load_config()
     stand_pose = config.get('stand_pose')
     if isinstance(stand_pose, dict):
@@ -176,6 +176,11 @@ def _apply_config():
                 for joint in ('thigh', 'knee'):
                     if isinstance(channels.get(joint), int):
                         LEGS[name][joint] = channels[joint]
+    leg_signs = config.get('leg_signs')
+    if isinstance(leg_signs, dict):
+        for name, sign in leg_signs.items():
+            if name in LEG_SIGNS and sign in (-1, 1):
+                LEG_SIGNS[name] = sign
 
 
 def write_stand_pose(pose):
@@ -198,6 +203,16 @@ def write_legs(legs):
     _save_config(config)
     for name, channels in snapshot.items():
         LEGS[name].update(channels)
+
+
+def write_leg_signs(signs):
+    """Persist per-leg direction signs to CONFIG_PATH so it survives `bricq update`."""
+    snapshot = {name: int(sign) for name, sign in signs.items()
+                if name in LEG_SIGNS and int(sign) in (-1, 1)}
+    config = _load_config()
+    config['leg_signs'] = snapshot
+    _save_config(config)
+    LEG_SIGNS.update(snapshot)
 
 
 _apply_config()

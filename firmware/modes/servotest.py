@@ -5,17 +5,15 @@ with the others. Synchronised motion means peak torque (and peak current) hits
 every active servo at the same instant — that's the worst-case spike you're
 trying to see on a multimeter / bench supply as you ramp from 1 to 8 servos.
 
-Also lets you swap which PWM channel drives which (leg, joint) slot and bake
-the new LEGS mapping back into firmware/hardware.py — useful when you've
-rewired and don't want to edit the source by hand first."""
-import ast
+Also lets you swap which PWM channel drives which (leg, joint) slot and persist
+the new LEGS + LEG_SIGNS mapping to the calibration file — useful when you've
+rewired. The calibration file lives outside the release dir, so a `bricq update`
+won't wipe it."""
 import math
 import os
-import re
 import signal
 import sys
 import time
-from pathlib import Path
 from threading import Event, Lock, Thread
 
 from flask import Flask, Response, jsonify, request
@@ -37,10 +35,10 @@ def _slot_id(leg, joint):
     return leg + '/' + joint
 
 
-def create_app(bus):
+def create_app(bus, save=None):
     # Working copies of the wiring map and direction map. Reassignments mutate
-    # these and the hardware module together; /save flushes both back to
-    # hardware.py in one atomic rewrite.
+    # these and the hardware module together; /save flushes both to the
+    # persistent calibration file via `save` (default: in-memory only).
     legs = {name: dict(hardware.LEGS[name]) for name in hardware.LEG_SIGNS}
     signs = {name: hardware.LEG_SIGNS[name] for name in hardware.LEG_SIGNS}
     active = {_slot_id(name, joint): False
@@ -58,6 +56,7 @@ def create_app(bus):
     app.config['SERVOTEST_PARAMS'] = params
     app.config['SERVOTEST_DRIVER'] = driver
     app.config['SERVOTEST_LOCK'] = lock
+    app.config['SERVOTEST_SAVE'] = save
 
     def is_running():
         thread = driver['thread']
@@ -276,16 +275,20 @@ def create_app(bus):
 
     @app.post('/save')
     def _save():
+        if save is None:
+            raise ValueError('Saving is disabled in this app configuration.')
         with lock:
-            legs_block = _format_legs_block(legs)
-            signs_block = _format_leg_signs_block(signs)
-        path = Path(hardware.__file__)
-        _rewrite_hardware_py(path, legs_block, signs_block)
+            legs_copy = {name: dict(channels) for name, channels in legs.items()}
+            signs_copy = dict(signs)
+        try:
+            save(legs_copy, signs_copy)
+        except OSError as error:
+            raise ValueError('Could not save wiring: ' + str(error))
         return jsonify({
             'ok': True,
-            'path': str(path),
-            'legs_dict_literal': legs_block,
-            'leg_signs_literal': signs_block,
+            'path': str(hardware.CONFIG_PATH),
+            'legs_dict_literal': _format_legs_block(legs_copy),
+            'leg_signs_literal': _format_leg_signs_block(signs_copy),
         })
 
     @app.get('/health')
@@ -341,28 +344,10 @@ def _format_leg_signs_block(signs):
     return '\n'.join(lines)
 
 
-# Match from `LEGS = {` on its own line through the next `}` on its own line.
-# Non-greedy stops at the first closing brace, which is the outer `}` because
-# the inner per-leg dicts sit inline (no `}` at column 0 inside the block).
-_LEGS_BLOCK = re.compile(r'^LEGS\s*=\s*\{.*?^\}', re.MULTILINE | re.DOTALL)
-_LEG_SIGNS_BLOCK = re.compile(r'^LEG_SIGNS\s*=\s*\{.*?^\}', re.MULTILINE | re.DOTALL)
-
-
-def _rewrite_hardware_py(path, legs_block, signs_block):
-    original = path.read_text()
-    if len(_LEGS_BLOCK.findall(original)) != 1:
-        raise ValueError(
-            'Could not locate a unique LEGS = {...} block in %s.' % path)
-    if len(_LEG_SIGNS_BLOCK.findall(original)) != 1:
-        raise ValueError(
-            'Could not locate a unique LEG_SIGNS = {...} block in %s.' % path)
-    updated = _LEGS_BLOCK.sub(lambda _m: legs_block, original, count=1)
-    updated = _LEG_SIGNS_BLOCK.sub(lambda _m: signs_block, updated, count=1)
-    # Make absolutely sure we didn't produce a broken file before swapping it in.
-    ast.parse(updated, filename=str(path))
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    tmp.write_text(updated)
-    tmp.replace(path)
+def _save_wiring(legs, signs):
+    """Persistence callback wired in by main(); flushes both dicts to CONFIG_PATH."""
+    hardware.write_legs(legs)
+    hardware.write_leg_signs(signs)
 
 
 _PAGE = r'''<!doctype html>
@@ -398,7 +383,7 @@ _PAGE = r'''<!doctype html>
 </section>
 <section>
 <h2>Wiring</h2>
-<p class="hint">Reassign a slot's PWM channel if you've rewired. <b>Save</b> rewrites <code>LEGS</code> and <code>LEG_SIGNS</code> in the installed release's <code>hardware.py</code> — survives reboots but is wiped by <code>bricq update</code>, so paste the blocks into your source git too.</p>
+<p class="hint">Reassign a slot's PWM channel if you've rewired. <b>Save</b> writes <code>LEGS</code> and <code>LEG_SIGNS</code> to the calibration file outside the release dir — survives <code>bricq update</code>. The blocks below are still handy to paste into your source git so a fresh Pi picks them up as defaults.</p>
 <button id="save-btn" type="button">Save to hardware.py</button>
 <pre id="dict-output">LEGS = {...}
 
@@ -610,7 +595,7 @@ setInterval(async()=>{
 
 def main():
     bus = hardware.default_bus()
-    app = create_app(bus)
+    app = create_app(bus, save=_save_wiring)
 
     def _cleanup(*_):
         release_all(app)

@@ -13,11 +13,14 @@ def isolate_config(tmp_path, monkeypatch):
     monkeypatch.setattr(hardware, 'CONFIG_PATH', tmp_path / 'calibration.json')
     saved_pose = dict(hardware.STAND_POSE)
     saved_legs = {name: dict(channels) for name, channels in hardware.LEGS.items()}
+    saved_signs = dict(hardware.LEG_SIGNS)
     yield tmp_path
     hardware.STAND_POSE.clear()
     hardware.STAND_POSE.update(saved_pose)
     for name, channels in saved_legs.items():
         hardware.LEGS[name] = dict(channels)
+    hardware.LEG_SIGNS.clear()
+    hardware.LEG_SIGNS.update(saved_signs)
 
 
 def test_fake_servo_bus_records_set_and_release():
@@ -128,6 +131,44 @@ def test_write_stand_pose_preserves_other_config_keys(isolate_config):
     data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
     assert data['stand_pose'] == {'thigh': 40, 'knee': 10}
     assert data['legs'] == {'front-left': {'knee': 1, 'thigh': 3}}
+
+
+def test_write_leg_signs_persists_direction_and_updates_memory(isolate_config):
+    new_signs = {'front-left': 1, 'front-right': -1, 'back-left': 1, 'back-right': -1}
+
+    hardware.write_leg_signs(new_signs)
+
+    for name, sign in new_signs.items():
+        assert hardware.LEG_SIGNS[name] == sign
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['leg_signs'] == new_signs
+
+
+def test_write_leg_signs_rejects_non_pm_one_values(isolate_config):
+    baseline = dict(hardware.LEG_SIGNS)
+
+    hardware.write_leg_signs({'front-left': 0, 'front-right': 2, 'back-left': -1, 'back-right': 1})
+
+    # Invalid entries are dropped; valid ones apply.
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['leg_signs'] == {'back-left': -1, 'back-right': 1}
+    assert hardware.LEG_SIGNS['front-left'] == baseline['front-left']
+    assert hardware.LEG_SIGNS['front-right'] == baseline['front-right']
+    assert hardware.LEG_SIGNS['back-left'] == -1
+    assert hardware.LEG_SIGNS['back-right'] == 1
+
+
+def test_apply_config_loads_leg_signs(isolate_config):
+    hardware.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hardware.CONFIG_PATH.write_text(json.dumps({
+        'leg_signs': {'front-left': 1, 'back-right': -1, 'bogus': 1},
+    }), encoding='utf-8')
+
+    hardware._apply_config()
+
+    assert hardware.LEG_SIGNS['front-left'] == 1
+    assert hardware.LEG_SIGNS['back-right'] == -1
+    assert 'bogus' not in hardware.LEG_SIGNS
 
 
 def test_write_legs_persists_channel_assignment_and_updates_memory(isolate_config):
