@@ -2,9 +2,8 @@
 
 Two sliders (thigh, knee) drive all four legs simultaneously. Left-side legs
 receive a sign flip so the physically mirrored servos agree with the commanded
-body angle. The intended workflow is: run `bricq stand`, drag the sliders until
-the robot balances on all four feet, write down the numbers, and bake them into
-a STAND_POSE constant that walk-style modes can oscillate around."""
+body angle. Each slider commit writes the new pose back into hardware.STAND_POSE
+so walk-style modes pick it up on next launch — no copy-paste step."""
 import json
 import math
 import os
@@ -18,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware  # noqa: E402
 
 
-def create_app(bus):
+def create_app(bus, save=None):
     legs = {name: hardware.resolve_leg(name) for name in hardware.LEG_SIGNS}
     pose = dict(hardware.STAND_POSE)
     lock = Lock()
@@ -29,6 +28,7 @@ def create_app(bus):
     app.config['STAND_LEGS'] = legs
     app.config['STAND_POSE'] = pose
     app.config['STAND_LOCK'] = lock
+    app.config['STAND_SAVE'] = save
 
     def snapshot():
         return {
@@ -76,6 +76,11 @@ def create_app(bus):
         with lock:
             pose.update(updates)
             apply_pose()
+            if save is not None:
+                try:
+                    save(pose)
+                except OSError as error:
+                    raise ValueError('Could not save pose: ' + str(error))
             return jsonify(snapshot())
 
     @app.post('/release')
@@ -116,7 +121,7 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:36px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:20px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}
 </style>
 <h1>Stand pose</h1>
-<p>Drag sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Write the final numbers down — they'll be baked into <code>hardware.STAND_POSE</code> for the walk test.</p>
+<p>Drag sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Each commit saves to <code>hardware.STAND_POSE</code> automatically — no copy-paste needed.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <h2>Thigh</h2>
@@ -217,7 +222,7 @@ releaseBtn.addEventListener('click',async()=>{
 
 def main():
     bus = hardware.default_bus()
-    app = create_app(bus)
+    app = create_app(bus, save=hardware.write_stand_pose)
 
     def _cleanup(*_):
         release_all(app)

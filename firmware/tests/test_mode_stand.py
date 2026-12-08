@@ -120,6 +120,38 @@ def test_index_returns_html(client):
     assert b'<!doctype html>' in response.data.lower() or b'<!DOCTYPE html>' in response.data
 
 
+def test_pose_update_invokes_save_callback_with_merged_pose(bus):
+    saves = []
+    app = stand.create_app(bus, save=lambda pose: saves.append(dict(pose)))
+    client = app.test_client()
+
+    client.post('/pose', json={'thigh': 10, 'knee': -30})
+    client.post('/pose', json={'knee': -45})
+
+    assert saves == [{'thigh': 10, 'knee': -30}, {'thigh': 10, 'knee': -45}]
+
+
+def test_pose_save_failure_surfaces_as_bad_request(bus):
+    def boom(_pose):
+        raise OSError('disk full')
+
+    app = stand.create_app(bus, save=boom)
+    client = app.test_client()
+
+    response = client.post('/pose', json={'thigh': 10, 'knee': -30})
+
+    assert response.status_code == 400
+    assert 'disk full' in response.get_json()['error']
+
+
+def test_default_create_app_does_not_save(bus):
+    # Baseline: tests that don't opt in must not rewrite hardware.py.
+    app = stand.create_app(bus)
+    client = app.test_client()
+    response = client.post('/pose', json={'thigh': 10, 'knee': -30})
+    assert response.status_code == 200
+
+
 def test_shutdown_releases_all_configured_servos(bus):
     app = stand.create_app(bus)
     client = app.test_client()

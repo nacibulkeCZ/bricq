@@ -90,3 +90,37 @@ def test_stand_pose_for_applies_per_leg_offset_in_body_frame():
         assert hardware.stand_pose_for('front-left') == expected
     finally:
         hardware.LEG_OFFSETS['front-left'] = saved
+
+
+def test_write_stand_pose_rewrites_source_file_and_updates_memory(tmp_path, monkeypatch):
+    fake = tmp_path / 'hardware.py'
+    fake.write_text(
+        "# preamble\n"
+        "STAND_POSE = {'thigh': 27, 'knee': 15}\n"
+        "# trailer\n",
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(hardware, '__file__', str(fake))
+    saved_pose = dict(hardware.STAND_POSE)
+    try:
+        hardware.write_stand_pose({'thigh': 32, 'knee': -5})
+        assert hardware.STAND_POSE == {'thigh': 32, 'knee': -5}
+        assert "STAND_POSE = {'thigh': 32, 'knee': -5}" in fake.read_text(encoding='utf-8')
+        assert '# preamble' in fake.read_text(encoding='utf-8')
+        assert '# trailer' in fake.read_text(encoding='utf-8')
+    finally:
+        hardware.STAND_POSE.clear()
+        hardware.STAND_POSE.update(saved_pose)
+
+
+def test_write_stand_pose_rejects_source_without_stand_pose(tmp_path, monkeypatch):
+    fake = tmp_path / 'hardware.py'
+    fake.write_text('# no stand pose here\n', encoding='utf-8')
+    monkeypatch.setattr(hardware, '__file__', str(fake))
+    saved_pose = dict(hardware.STAND_POSE)
+    try:
+        with pytest.raises(RuntimeError, match='STAND_POSE assignment not found'):
+            hardware.write_stand_pose({'thigh': 0, 'knee': 0})
+    finally:
+        hardware.STAND_POSE.clear()
+        hardware.STAND_POSE.update(saved_pose)

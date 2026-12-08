@@ -6,6 +6,8 @@ once wired — all downstream code picks it up without changes.
 The real `AdafruitServoBus` imports only when adafruit-circuitpython-servokit is
 installed (the Pi). On a dev machine the import fails silently and `default_bus()`
 returns a `FakeServoBus` — safe to run routes without hardware."""
+import os
+import re
 
 
 LEGS = {
@@ -125,3 +127,23 @@ def stand_pose_for(leg_name):
         'thigh': STAND_POSE['thigh'] + offset.get('thigh', 0),
         'knee':  STAND_POSE['knee']  + offset.get('knee',  0),
     }
+
+
+_STAND_POSE_RE = re.compile(r"^STAND_POSE\s*=\s*\{[^}]*\}", re.MULTILINE)
+
+
+def write_stand_pose(pose):
+    """Persist STAND_POSE to this file so `bricq stand` commits across sessions."""
+    thigh = int(pose['thigh'])
+    knee = int(pose['knee'])
+    path = os.path.abspath(__file__)
+    with open(path, 'r', encoding='utf-8') as source_file:
+        source = source_file.read()
+    if not _STAND_POSE_RE.search(source):
+        raise RuntimeError('STAND_POSE assignment not found in ' + path)
+    updated = _STAND_POSE_RE.sub(
+        "STAND_POSE = {'thigh': %d, 'knee': %d}" % (thigh, knee), source, count=1)
+    with open(path, 'w', encoding='utf-8') as source_file:
+        source_file.write(updated)
+    STAND_POSE['thigh'] = thigh
+    STAND_POSE['knee'] = knee
