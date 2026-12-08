@@ -1,7 +1,23 @@
 """Tests for the hardware abstraction (ServoBus, LEGS, resolve_leg)."""
+import json
+from pathlib import Path
+
 import pytest
 
 import hardware
+
+
+@pytest.fixture(autouse=True)
+def isolate_config(tmp_path, monkeypatch):
+    """Point hardware at a throwaway calibration file so tests never touch the real one."""
+    monkeypatch.setattr(hardware, 'CONFIG_PATH', tmp_path / 'calibration.json')
+    saved_pose = dict(hardware.STAND_POSE)
+    saved_legs = {name: dict(channels) for name, channels in hardware.LEGS.items()}
+    yield tmp_path
+    hardware.STAND_POSE.clear()
+    hardware.STAND_POSE.update(saved_pose)
+    for name, channels in saved_legs.items():
+        hardware.LEGS[name] = dict(channels)
 
 
 def test_fake_servo_bus_records_set_and_release():
@@ -92,35 +108,75 @@ def test_stand_pose_for_applies_per_leg_offset_in_body_frame():
         hardware.LEG_OFFSETS['front-left'] = saved
 
 
-def test_write_stand_pose_rewrites_source_file_and_updates_memory(tmp_path, monkeypatch):
-    fake = tmp_path / 'hardware.py'
-    fake.write_text(
-        "# preamble\n"
-        "STAND_POSE = {'thigh': 27, 'knee': 15}\n"
-        "# trailer\n",
+def test_write_stand_pose_persists_to_config_and_updates_memory(isolate_config):
+    hardware.write_stand_pose({'thigh': 32, 'knee': -5})
+
+    assert hardware.STAND_POSE == {'thigh': 32, 'knee': -5}
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['stand_pose'] == {'thigh': 32, 'knee': -5}
+
+
+def test_write_stand_pose_preserves_other_config_keys(isolate_config):
+    hardware.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hardware.CONFIG_PATH.write_text(
+        json.dumps({'legs': {'front-left': {'knee': 1, 'thigh': 3}}, 'stand_pose': {'thigh': 1, 'knee': 2}}),
         encoding='utf-8',
     )
-    monkeypatch.setattr(hardware, '__file__', str(fake))
-    saved_pose = dict(hardware.STAND_POSE)
-    try:
-        hardware.write_stand_pose({'thigh': 32, 'knee': -5})
-        assert hardware.STAND_POSE == {'thigh': 32, 'knee': -5}
-        assert "STAND_POSE = {'thigh': 32, 'knee': -5}" in fake.read_text(encoding='utf-8')
-        assert '# preamble' in fake.read_text(encoding='utf-8')
-        assert '# trailer' in fake.read_text(encoding='utf-8')
-    finally:
-        hardware.STAND_POSE.clear()
-        hardware.STAND_POSE.update(saved_pose)
+
+    hardware.write_stand_pose({'thigh': 40, 'knee': 10})
+
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['stand_pose'] == {'thigh': 40, 'knee': 10}
+    assert data['legs'] == {'front-left': {'knee': 1, 'thigh': 3}}
 
 
-def test_write_stand_pose_rejects_source_without_stand_pose(tmp_path, monkeypatch):
-    fake = tmp_path / 'hardware.py'
-    fake.write_text('# no stand pose here\n', encoding='utf-8')
-    monkeypatch.setattr(hardware, '__file__', str(fake))
-    saved_pose = dict(hardware.STAND_POSE)
-    try:
-        with pytest.raises(RuntimeError, match='STAND_POSE assignment not found'):
-            hardware.write_stand_pose({'thigh': 0, 'knee': 0})
-    finally:
-        hardware.STAND_POSE.clear()
-        hardware.STAND_POSE.update(saved_pose)
+def test_write_legs_persists_channel_assignment_and_updates_memory(isolate_config):
+    new_legs = {
+        'front-left':  {'knee': 7, 'thigh': 8},
+        'front-right': {'knee': 1, 'thigh': 2},
+        'back-left':   {'knee': 3, 'thigh': 4},
+        'back-right':  {'knee': 5, 'thigh': 6},
+    }
+
+    hardware.write_legs(new_legs)
+
+    for name, channels in new_legs.items():
+        assert hardware.LEGS[name] == channels
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['legs'] == new_legs
+
+
+def test_apply_config_loads_overrides_from_calibration_file(isolate_config):
+    hardware.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hardware.CONFIG_PATH.write_text(json.dumps({
+        'stand_pose': {'thigh': 99, 'knee': -40},
+        'legs': {'front-right': {'knee': 14, 'thigh': 12}},
+    }), encoding='utf-8')
+
+    hardware._apply_config()
+
+    assert hardware.STAND_POSE == {'thigh': 99, 'knee': -40}
+    assert hardware.LEGS['front-right'] == {'knee': 14, 'thigh': 12}
+
+
+def test_apply_config_is_a_noop_when_file_missing(isolate_config):
+    baseline_pose = dict(hardware.STAND_POSE)
+    baseline_legs = {name: dict(channels) for name, channels in hardware.LEGS.items()}
+
+    assert not hardware.CONFIG_PATH.exists()
+    hardware._apply_config()
+
+    assert hardware.STAND_POSE == baseline_pose
+    assert hardware.LEGS == baseline_legs
+
+
+def test_apply_config_ignores_unknown_leg_names(isolate_config):
+    hardware.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hardware.CONFIG_PATH.write_text(json.dumps({
+        'legs': {'center-middle': {'knee': 1, 'thigh': 2}},
+    }), encoding='utf-8')
+    baseline_legs = {name: dict(channels) for name, channels in hardware.LEGS.items()}
+
+    hardware._apply_config()
+
+    assert hardware.LEGS == baseline_legs

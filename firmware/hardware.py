@@ -5,9 +5,21 @@ once wired — all downstream code picks it up without changes.
 
 The real `AdafruitServoBus` imports only when adafruit-circuitpython-servokit is
 installed (the Pi). On a dev machine the import fails silently and `default_bus()`
-returns a `FakeServoBus` — safe to run routes without hardware."""
+returns a `FakeServoBus` — safe to run routes without hardware.
+
+LEGS and STAND_POSE values below are first-run defaults. If a calibration file
+exists at CONFIG_PATH (outside the release dir, so it survives `bricq update`),
+its contents override these defaults at import time. Writes go through
+`write_stand_pose` / `write_legs`."""
+import json
 import os
-import re
+from pathlib import Path
+
+
+CONFIG_PATH = Path(os.environ.get(
+    'BRICQ_CALIBRATION_FILE',
+    Path.home() / '.local/share/bricq/calibration.json',
+))
 
 
 LEGS = {
@@ -129,21 +141,63 @@ def stand_pose_for(leg_name):
     }
 
 
-_STAND_POSE_RE = re.compile(r"^STAND_POSE\s*=\s*\{[^}]*\}", re.MULTILINE)
+def _load_config():
+    """Return the calibration JSON dict, or {} if the file is missing/empty."""
+    try:
+        with CONFIG_PATH.open('r', encoding='utf-8') as config_file:
+            data = json.load(config_file)
+    except (FileNotFoundError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_config(config):
+    """Atomically replace the calibration file with `config` (dict)."""
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_PATH.with_name(CONFIG_PATH.name + '.tmp')
+    with tmp.open('w', encoding='utf-8') as config_file:
+        json.dump(config, config_file, indent=2, sort_keys=True)
+        config_file.write('\n')
+    os.replace(tmp, CONFIG_PATH)
+
+
+def _apply_config():
+    """Override LEGS and STAND_POSE from the calibration file (if any)."""
+    config = _load_config()
+    stand_pose = config.get('stand_pose')
+    if isinstance(stand_pose, dict):
+        for key in ('thigh', 'knee'):
+            if isinstance(stand_pose.get(key), int):
+                STAND_POSE[key] = stand_pose[key]
+    legs = config.get('legs')
+    if isinstance(legs, dict):
+        for name, channels in legs.items():
+            if name in LEGS and isinstance(channels, dict):
+                for joint in ('thigh', 'knee'):
+                    if isinstance(channels.get(joint), int):
+                        LEGS[name][joint] = channels[joint]
 
 
 def write_stand_pose(pose):
-    """Persist STAND_POSE to this file so `bricq stand` commits across sessions."""
+    """Persist STAND_POSE to CONFIG_PATH so it survives `bricq update`."""
     thigh = int(pose['thigh'])
     knee = int(pose['knee'])
-    path = os.path.abspath(__file__)
-    with open(path, 'r', encoding='utf-8') as source_file:
-        source = source_file.read()
-    if not _STAND_POSE_RE.search(source):
-        raise RuntimeError('STAND_POSE assignment not found in ' + path)
-    updated = _STAND_POSE_RE.sub(
-        "STAND_POSE = {'thigh': %d, 'knee': %d}" % (thigh, knee), source, count=1)
-    with open(path, 'w', encoding='utf-8') as source_file:
-        source_file.write(updated)
+    config = _load_config()
+    config['stand_pose'] = {'thigh': thigh, 'knee': knee}
+    _save_config(config)
     STAND_POSE['thigh'] = thigh
     STAND_POSE['knee'] = knee
+
+
+def write_legs(legs):
+    """Persist channel assignment to CONFIG_PATH so it survives `bricq update`."""
+    snapshot = {name: {joint: int(channels[joint]) for joint in ('thigh', 'knee')}
+                for name, channels in legs.items() if name in LEGS}
+    config = _load_config()
+    config['legs'] = snapshot
+    _save_config(config)
+    for name, channels in snapshot.items():
+        LEGS[name].update(channels)
+
+
+_apply_config()
