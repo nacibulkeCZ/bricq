@@ -3,8 +3,8 @@
 When you screw a servo into the leg, the horn lands at an arbitrary rotation.
 "0° in code" then means a different physical joint position for every servo.
 This mode lets you adjust a per-channel trim offset live until a commanded 0°
-puts every leg in the same canonical position. Copy the final dict into
-hardware.SERVO_TRIMS."""
+puts every leg in the same canonical position. Each slider commit writes the
+new trim to the persistent calibration file — survives `bricq update`."""
 import json
 import math
 import os
@@ -21,7 +21,7 @@ import hardware  # noqa: E402
 TRIM_RANGE = (-45, 45)
 
 
-def create_app(bus):
+def create_app(bus, save=None):
     legs = {name: hardware.resolve_leg(name) for name in hardware.LEG_SIGNS}
     # Panel of every wired servo with its leg/joint label.
     panel = []
@@ -46,6 +46,7 @@ def create_app(bus):
     app.config['CALIBRATE_TRIMS'] = trims
     app.config['CALIBRATE_COMMANDED'] = commanded
     app.config['CALIBRATE_LOCK'] = lock
+    app.config['CALIBRATE_SAVE'] = save
 
     def apply_trim_live(channel):
         # Push the new trim to the servo immediately so the user sees motion
@@ -98,6 +99,11 @@ def create_app(bus):
             trims[channel] = trim
             hardware.SERVO_TRIMS[channel] = trim
             apply_trim_live(channel)
+            if save is not None:
+                try:
+                    save(dict(trims))
+                except OSError as error:
+                    raise ValueError('Could not save trim: ' + str(error))
             return jsonify(snapshot())
 
     @app.post('/zero-all')
@@ -156,7 +162,7 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:20px;margin:16px 0}h2{margin-top:0}output{display:block;font-size:22px;font-weight:700;margin:10px 0}input[type=range]{width:100%;margin:12px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da;font-size:13px}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 20px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}pre{background:#0b1220;padding:12px;border-radius:8px;overflow-x:auto;font-size:13px;user-select:all}.hint{font-size:14px}
 </style>
 <h1>Servo trim calibration</h1>
-<p>Click <b>Zero all</b>, then nudge each trim until the leg is in its canonical position (all four legs pointing the same way). When happy, copy the dict at the bottom into <code>hardware.SERVO_TRIMS</code>.</p>
+<p>Click <b>Zero all</b>, then nudge each trim until the leg is in its canonical position (all four legs pointing the same way). Each slider commit auto-saves to the calibration file outside the release dir — survives <code>bricq update</code>.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <button id="zero-btn" type="button">Zero all servos</button>
@@ -166,7 +172,7 @@ _PAGE = r'''<!doctype html>
 <section>
 <h2>Current trim dict</h2>
 <pre id="dict-output">SERVO_TRIMS = {...}</pre>
-<p class="hint">Triple-click the block to select it, then paste into <code>firmware/hardware.py</code>.</p>
+<p class="hint">Trims are auto-saved. The block is still handy to paste into source git so a fresh Pi picks these up as defaults.</p>
 </section>
 <script>
 const panel=__PANEL__;
@@ -246,7 +252,7 @@ releaseBtn.addEventListener('click',()=>post('/release','Release'));
 
 def main():
     bus = hardware.default_bus()
-    app = create_app(bus)
+    app = create_app(bus, save=hardware.write_servo_trims)
 
     def _cleanup(*_):
         release_all(app)

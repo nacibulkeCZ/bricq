@@ -14,6 +14,7 @@ def isolate_config(tmp_path, monkeypatch):
     saved_pose = dict(hardware.STAND_POSE)
     saved_legs = {name: dict(channels) for name, channels in hardware.LEGS.items()}
     saved_signs = dict(hardware.LEG_SIGNS)
+    saved_trims = dict(hardware.SERVO_TRIMS)
     yield tmp_path
     hardware.STAND_POSE.clear()
     hardware.STAND_POSE.update(saved_pose)
@@ -21,6 +22,8 @@ def isolate_config(tmp_path, monkeypatch):
         hardware.LEGS[name] = dict(channels)
     hardware.LEG_SIGNS.clear()
     hardware.LEG_SIGNS.update(saved_signs)
+    hardware.SERVO_TRIMS.clear()
+    hardware.SERVO_TRIMS.update(saved_trims)
 
 
 def test_fake_servo_bus_records_set_and_release():
@@ -156,6 +159,41 @@ def test_write_leg_signs_rejects_non_pm_one_values(isolate_config):
     assert hardware.LEG_SIGNS['front-right'] == baseline['front-right']
     assert hardware.LEG_SIGNS['back-left'] == -1
     assert hardware.LEG_SIGNS['back-right'] == 1
+
+
+def test_write_servo_trims_persists_and_updates_memory(isolate_config):
+    hardware.write_servo_trims({0: 6, 2: 0, 4: 16, 6: 11, 9: -11, 11: -19, 13: -6, 15: -10})
+
+    assert hardware.SERVO_TRIMS == {0: 6, 2: 0, 4: 16, 6: 11, 9: -11, 11: -19, 13: -6, 15: -10}
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    # JSON keys are strings — load path converts back to int on read.
+    assert data['servo_trims'] == {'0': 6, '2': 0, '4': 16, '6': 11,
+                                   '9': -11, '11': -19, '13': -6, '15': -10}
+
+
+def test_write_servo_trims_ignores_unknown_channels(isolate_config):
+    baseline = dict(hardware.SERVO_TRIMS)
+    hardware.write_servo_trims({0: 5, 99: 10})
+
+    data = json.loads(hardware.CONFIG_PATH.read_text(encoding='utf-8'))
+    assert data['servo_trims'] == {'0': 5}
+    assert hardware.SERVO_TRIMS[0] == 5
+    # Other channels untouched.
+    for channel, value in baseline.items():
+        if channel != 0:
+            assert hardware.SERVO_TRIMS[channel] == value
+
+
+def test_apply_config_loads_servo_trims_with_string_keys(isolate_config):
+    hardware.CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hardware.CONFIG_PATH.write_text(json.dumps({
+        'servo_trims': {'0': 3, '15': -7, 'bogus': 1},
+    }), encoding='utf-8')
+
+    hardware._apply_config()
+
+    assert hardware.SERVO_TRIMS[0] == 3
+    assert hardware.SERVO_TRIMS[15] == -7
 
 
 def test_apply_config_loads_leg_signs(isolate_config):

@@ -116,6 +116,71 @@ def test_stride_change_inside_range_updates_state(client):
     assert response.get_json()['stride'] == 20
 
 
+def test_widened_stride_range_accepts_values_above_old_cap(client):
+    response = client.post('/walk/stride', json={'stride': 40})
+    assert response.status_code == 200
+    assert response.get_json()['stride'] == 40
+
+
+def test_period_change_outside_range_rejected(client):
+    response = client.post('/walk/period', json={'period': 10})
+    assert response.status_code == 400
+
+
+def test_period_change_inside_range_updates_state(client):
+    response = client.post('/walk/period', json={'period': 0.8})
+    assert response.status_code == 200
+    assert response.get_json()['period'] == 0.8
+
+
+def test_state_reports_period_and_period_range(client):
+    body = client.get('/state').get_json()
+    assert body['period'] == walktest.PERIOD_SECONDS
+    assert body['period_range'] == list(walktest.PERIOD_RANGE)
+    assert body['step_only'] is False
+
+
+def test_walk_start_without_period_leaves_default(client):
+    response = client.post('/walk/start', json={'stride': 10})
+    assert response.status_code == 200
+    assert response.get_json()['period'] == walktest.PERIOD_SECONDS
+    client.post('/walk/stop')
+
+
+def test_walk_start_with_period_overrides_default(client):
+    response = client.post('/walk/start', json={'stride': 10, 'period': 0.6})
+    assert response.status_code == 200
+    assert response.get_json()['period'] == 0.6
+    client.post('/walk/stop')
+
+
+def test_walk_step_rejected_while_walking(client):
+    client.post('/walk/start', json={'stride': 10})
+    response = client.post('/walk/step')
+    assert response.status_code == 400
+    client.post('/walk/stop')
+
+
+def test_walk_step_completes_one_cycle_and_returns_to_stand(client, bus):
+    # Use a short period so the test runs quickly.
+    response = client.post('/walk/step', json={'stride': 10, 'period': 0.4})
+    assert response.status_code == 200
+    body = response.get_json()
+    assert body['step_only'] is True
+    # Wait for the walker thread to finish the one-period cycle + a bit of slack.
+    import time
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        state = client.get('/state').get_json()
+        if not state['walking']:
+            break
+        time.sleep(0.05)
+    assert state['walking'] is False
+    # Right-side stand pose is back after the step completes.
+    assert bus.positions[0] == hardware.STAND_POSE['thigh']
+    assert bus.positions[2] == hardware.STAND_POSE['knee']
+
+
 def test_release_stops_walker_and_frees_every_channel(client, bus):
     client.post('/walk/start', json={'stride': 10})
     response = client.post('/release')

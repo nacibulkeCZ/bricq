@@ -28,8 +28,9 @@ GAIT_OFFSETS = {
 }
 
 PERIOD_SECONDS = 1.6
+PERIOD_RANGE = (0.4, 3.0)
 STEP_DT = 0.05
-STRIDE_RANGE = (5, 25)
+STRIDE_RANGE = (5, 45)
 
 # Engage one leg (thigh + knee = 2 servos) at a time so 8 simultaneous current
 # spikes don't brown out the PSU. Order matches gait pairs: one diagonal first,
@@ -65,7 +66,8 @@ def create_app(bus):
     for channels in legs.values():
         positions[channels['thigh']] = None
         positions[channels['knee']] = None
-    walk = {'thread': None, 'stop': None, 'stride': 15}
+    walk = {'thread': None, 'stop': None, 'stride': 15,
+            'period': PERIOD_SECONDS, 'step_only': False}
     lock = Lock()
 
     app = Flask(__name__)
@@ -85,6 +87,9 @@ def create_app(bus):
             'walking': is_walking(),
             'stride': walk['stride'],
             'stride_range': list(STRIDE_RANGE),
+            'period': walk['period'],
+            'period_range': list(PERIOD_RANGE),
+            'step_only': walk['step_only'],
             'stand_pose': dict(hardware.STAND_POSE),
             'legs': [
                 {'leg': name,
@@ -147,10 +152,27 @@ def create_app(bus):
             raise ValueError('Stride must be between %d and %d degrees.' % (lo, hi))
         return int(round(value))
 
+    def parse_period(value):
+        lo, hi = PERIOD_RANGE
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not lo <= value <= hi):
+            raise ValueError('Period must be between %g and %g seconds.' % (lo, hi))
+        return round(float(value), 2)
+
     def walker(stop_event):
         start = time.monotonic()
+        # Snapshot step mode at launch so a late /walk/start that flips the
+        # flag doesn't retroactively end a continuous walk after one period.
+        step_only = walk['step_only']
+        step_period = walk['period']
         while not stop_event.is_set():
-            phase = 2 * math.pi * ((time.monotonic() - start) % PERIOD_SECONDS) / PERIOD_SECONDS
+            elapsed = time.monotonic() - start
+            if step_only and elapsed >= step_period:
+                break
+            period = walk['period']
+            phase = 2 * math.pi * (elapsed % period) / period
             stride = walk['stride']
             thighs = {}
             knees = {}
@@ -165,6 +187,15 @@ def create_app(bus):
                 print('walktest walker error:', error, file=sys.stderr, flush=True)
                 return
             stop_event.wait(STEP_DT)
+        if step_only and not stop_event.is_set():
+            # Finished one gait cycle on our own — settle back onto the stand
+            # pose so the operator sees the step-complete state.
+            thighs, knees = stand_pose_commands()
+            try:
+                with lock:
+                    write_pose(thighs, knees)
+            except Exception as error:
+                print('walktest step-hold error:', error, file=sys.stderr, flush=True)
 
     @app.errorhandler(ValueError)
     def _invalid(error):
@@ -191,12 +222,32 @@ def create_app(bus):
         data = request.get_json(silent=True) or {}
         if 'stride' in data:
             walk['stride'] = parse_stride(data['stride'])
+        if 'period' in data:
+            walk['period'] = parse_period(data['period'])
         with lock:
             if not is_walking():
+                walk['step_only'] = False
                 walk['stop'] = Event()
                 walk['thread'] = Thread(
                     target=walker, args=(walk['stop'],), daemon=True)
                 walk['thread'].start()
+        return jsonify(snapshot())
+
+    @app.post('/walk/step')
+    def _walk_step():
+        data = request.get_json(silent=True) or {}
+        if 'stride' in data:
+            walk['stride'] = parse_stride(data['stride'])
+        if 'period' in data:
+            walk['period'] = parse_period(data['period'])
+        with lock:
+            if is_walking():
+                raise ValueError('Walker is already running — stop it first.')
+            walk['step_only'] = True
+            walk['stop'] = Event()
+            walk['thread'] = Thread(
+                target=walker, args=(walk['stop'],), daemon=True)
+            walk['thread'].start()
         return jsonify(snapshot())
 
     @app.post('/walk/stop')
@@ -216,6 +267,15 @@ def create_app(bus):
         if not isinstance(data, dict) or 'stride' not in data:
             raise ValueError('Expected a JSON object with a "stride" field.')
         walk['stride'] = parse_stride(data['stride'])
+        with lock:
+            return jsonify(snapshot())
+
+    @app.post('/walk/period')
+    def _walk_period():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or 'period' not in data:
+            raise ValueError('Expected a JSON object with a "period" field.')
+        walk['period'] = parse_period(data['period'])
         with lock:
             return jsonify(snapshot())
 
@@ -280,9 +340,14 @@ _PAGE = r'''<!doctype html>
 <section>
 <h2>Stride</h2>
 <output id="stride-value" for="stride-slider">Step: 15°</output>
-<input id="stride-slider" aria-label="Stride amplitude" type="range" min="5" max="25" step="1" value="15">
-<div class="ends"><span>5°</span><span>small ↔ big</span><span>25°</span></div>
+<input id="stride-slider" aria-label="Stride amplitude" type="range" min="5" max="45" step="1" value="15">
+<div class="ends"><span>5°</span><span>small ↔ big</span><span>45°</span></div>
+<h2>Speed</h2>
+<output id="period-value" for="period-slider">Period: 1.60 s</output>
+<input id="period-slider" aria-label="Gait period in seconds" type="range" min="0.4" max="3.0" step="0.1" value="1.6">
+<div class="ends"><span>0.4 s</span><span>fast ↔ slow</span><span>3.0 s</span></div>
 <button id="walk-btn" type="button" disabled>Start walking</button>
+<button id="step-btn" type="button">Take one step</button>
 <button id="stand-btn" type="button">Hold stand pose</button>
 <button id="release-btn" class="danger" type="button">Release (E-STOP)</button>
 </section>
@@ -294,21 +359,30 @@ _PAGE = r'''<!doctype html>
 const status=document.getElementById('status');
 const strideSlider=document.getElementById('stride-slider');
 const strideValue=document.getElementById('stride-value');
+const periodSlider=document.getElementById('period-slider');
+const periodValue=document.getElementById('period-value');
 const walkBtn=document.getElementById('walk-btn');
+const stepBtn=document.getElementById('step-btn');
 const standBtn=document.getElementById('stand-btn');
 const releaseBtn=document.getElementById('release-btn');
 let walking=false;
 let busy=false;
 let pollId=null;
 let strideSending=false;
+let periodSending=false;
 function fmt(a){return a===null?'—':`${a>0?'+':''}${a}°`}
 function show(data){
   walking=!!data.walking;
   walkBtn.textContent=walking?'Stop walking':'Start walking';
   walkBtn.disabled=false;
+  stepBtn.disabled=walking;
   if(typeof data.stride==='number'&&document.activeElement!==strideSlider&&!strideSending){
     strideSlider.value=data.stride;
     strideValue.textContent=`Step: ${data.stride}°`;
+  }
+  if(typeof data.period==='number'&&document.activeElement!==periodSlider&&!periodSending){
+    periodSlider.value=data.period;
+    periodValue.textContent=`Period: ${data.period.toFixed(2)} s`;
   }
   const tbody=document.querySelector('#legs tbody');
   tbody.innerHTML='';
@@ -329,13 +403,16 @@ async function pollState(){
     if(response.ok)show(await response.json());
   }catch(_){/* keep polling */}
 }
-function preview(){
+function previewStride(){
   strideValue.textContent=`Step: ${strideSlider.value}°`;
+}
+function previewPeriod(){
+  periodValue.textContent=`Period: ${Number(periodSlider.value).toFixed(2)} s`;
 }
 async function post(path,payload,label){
   if(busy)return;
   busy=true;
-  walkBtn.disabled=true;standBtn.disabled=true;releaseBtn.disabled=true;
+  walkBtn.disabled=true;stepBtn.disabled=true;standBtn.disabled=true;releaseBtn.disabled=true;
   try{
     const response=await fetch(path,{
       method:'POST',
@@ -345,7 +422,7 @@ async function post(path,payload,label){
     const data=await response.json();
     if(!response.ok)throw Error(data.error||`${label} failed`);
     show(data);
-    status.textContent=walking?'Walking…':'Holding stand pose.';
+    status.textContent=walking?'Walking…':(label==='Step'?'Step dispatched.':'Holding stand pose.');
   }catch(error){
     status.textContent=`${label} failed: ${error.message}`;
   }finally{
@@ -367,12 +444,30 @@ async function sendStride(){
     status.textContent='Stride not applied. '+error.message;
   }finally{strideSending=false;}
 }
-strideSlider.addEventListener('input',preview);
+async function sendPeriod(){
+  const period=Number(periodSlider.value);
+  periodSending=true;
+  try{
+    const response=await fetch('/walk/period',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({period})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Period update failed');
+    show(data);
+  }catch(error){
+    status.textContent='Period not applied. '+error.message;
+  }finally{periodSending=false;}
+}
+strideSlider.addEventListener('input',previewStride);
 strideSlider.addEventListener('change',sendStride);
+periodSlider.addEventListener('input',previewPeriod);
+periodSlider.addEventListener('change',sendPeriod);
 walkBtn.addEventListener('click',()=>{
   if(walking){post('/walk/stop',null,'Stop');}
-  else{post('/walk/start',{stride:Number(strideSlider.value)},'Start');}
+  else{post('/walk/start',{stride:Number(strideSlider.value),period:Number(periodSlider.value)},'Start');}
 });
+stepBtn.addEventListener('click',()=>post('/walk/step',{stride:Number(strideSlider.value),period:Number(periodSlider.value)},'Step'));
 standBtn.addEventListener('click',()=>post('/stand',null,'Stand'));
 releaseBtn.addEventListener('click',()=>post('/release',null,'Release'));
 (async()=>{

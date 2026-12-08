@@ -59,7 +59,7 @@ LEG_OFFSETS = {
 # Compensates for however the servo horn landed when you screwed it in: a
 # commanded 0° reaches the same physical joint position across all 8 servos.
 # Tune live in `bricq calibrate`.
-SERVO_TRIMS = {0: 0, 2: 0, 4: 0, 6: 0, 9: 0, 11: 0, 13: 0, 15: 0}
+SERVO_TRIMS = {0: 6, 2: 0, 4: 16, 6: 11, 9: -11, 11: -19, 13: -6, 15: -10}
 
 ANGLE_RANGE = (-90, 90)
 PULSE_WIDTH_RANGE = (500, 2500)
@@ -181,6 +181,16 @@ def _apply_config():
         for name, sign in leg_signs.items():
             if name in LEG_SIGNS and sign in (-1, 1):
                 LEG_SIGNS[name] = sign
+    servo_trims = config.get('servo_trims')
+    if isinstance(servo_trims, dict):
+        # JSON keys are strings; SERVO_TRIMS is keyed by int channel number.
+        for channel_key, trim in servo_trims.items():
+            try:
+                channel = int(channel_key)
+            except (TypeError, ValueError):
+                continue
+            if channel in SERVO_TRIMS and isinstance(trim, int):
+                SERVO_TRIMS[channel] = trim
 
 
 def write_stand_pose(pose):
@@ -213,6 +223,18 @@ def write_leg_signs(signs):
     config['leg_signs'] = snapshot
     _save_config(config)
     LEG_SIGNS.update(snapshot)
+
+
+def write_servo_trims(trims):
+    """Persist per-channel servo trims to CONFIG_PATH so it survives `bricq update`."""
+    # JSON requires string keys; `_apply_config` converts them back to int on load.
+    snapshot = {str(channel): int(trim) for channel, trim in trims.items()
+                if int(channel) in SERVO_TRIMS}
+    config = _load_config()
+    config['servo_trims'] = snapshot
+    _save_config(config)
+    for channel_key, trim in snapshot.items():
+        SERVO_TRIMS[int(channel_key)] = trim
 
 
 _apply_config()

@@ -14,7 +14,21 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import hardware  # noqa: E402
 import manager  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _zero_servo_trims():
+    """SERVO_TRIMS has non-zero per-channel defaults for real hardware. Tests
+    reason about raw commanded angles — zero trims so `bus.set_angle(ch, a)`
+    puts `a` on the fake bus, unless a test explicitly sets its own trim."""
+    saved = dict(hardware.SERVO_TRIMS)
+    for channel in hardware.SERVO_TRIMS:
+        hardware.SERVO_TRIMS[channel] = 0
+    yield
+    hardware.SERVO_TRIMS.clear()
+    hardware.SERVO_TRIMS.update(saved)
 
 
 @pytest.fixture

@@ -5,15 +5,6 @@ import hardware
 from modes import calibrate
 
 
-@pytest.fixture(autouse=True)
-def _reset_trims():
-    """Calibrate mutates hardware.SERVO_TRIMS in place; isolate tests from one another."""
-    saved = dict(hardware.SERVO_TRIMS)
-    yield
-    hardware.SERVO_TRIMS.clear()
-    hardware.SERVO_TRIMS.update(saved)
-
-
 @pytest.fixture
 def bus():
     return hardware.FakeServoBus()
@@ -52,6 +43,34 @@ def test_trim_update_writes_to_hardware_and_responds_with_new_dict(client):
     assert channel_zero['trim'] == 7
     assert hardware.SERVO_TRIMS[0] == 7
     assert '0: 7' in body['trim_dict_literal']
+
+
+def test_trim_update_invokes_save_callback_with_full_trim_dict(bus):
+    saves = []
+    app = calibrate.create_app(bus, save=lambda trims: saves.append(dict(trims)))
+    client = app.test_client()
+
+    client.post('/trim', json={'channel': 0, 'trim': 7})
+    client.post('/trim', json={'channel': 9, 'trim': -3})
+
+    assert len(saves) == 2
+    assert saves[-1][0] == 7
+    assert saves[-1][9] == -3
+    # Full dict each time — persistence replaces the whole blob.
+    assert set(saves[-1]) == set(hardware.SERVO_TRIMS)
+
+
+def test_trim_save_failure_surfaces_as_bad_request(bus):
+    def boom(_trims):
+        raise OSError('read-only filesystem')
+
+    app = calibrate.create_app(bus, save=boom)
+    client = app.test_client()
+
+    response = client.post('/trim', json={'channel': 0, 'trim': 7})
+
+    assert response.status_code == 400
+    assert 'read-only filesystem' in response.get_json()['error']
 
 
 def test_trim_update_applies_live_only_when_servo_is_engaged(client, bus):
