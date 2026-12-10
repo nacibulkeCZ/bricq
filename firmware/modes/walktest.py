@@ -57,7 +57,11 @@ DEFAULT_GAIT = 'crawl'
 PERIOD_SECONDS = 1.6
 PERIOD_RANGE = (0.4, 3.0)
 STEP_DT = 0.05
-STRIDE_RANGE = (5, 45)
+# Stride is the thigh sweep amplitude in degrees. The backward half of the
+# sweep (foot planted) is what actually pushes the body forward, so bigger =
+# longer step. Cap is wide because small legs need a lot of degrees to cover
+# any real distance on the ground.
+STRIDE_RANGE = (5, 75)
 
 # When the thigh rotates away from the stand position, the foot traces an arc
 # around the hip and arcs UP — so "stance" ends up dangling in the air except
@@ -106,11 +110,15 @@ def leg_angles(leg_name, phase, stride, gait_name, compensation=COMPENSATION):
     swing_end = 2 * math.pi * swing_frac
     if local < swing_end:
         progress = local / swing_end
-        thigh_osc = stride * (2 * progress - 1)
+        # Swing: thigh moves away from the back-reach extreme and recocks to
+        # the forward reset position (ready to push off next stance).
+        thigh_osc = stride * (1 - 2 * progress)
         swing_bump = stride * math.sin(math.pi * progress)
     else:
         progress = (local - swing_end) / (2 * math.pi - swing_end)
-        thigh_osc = stride * (1 - 2 * progress)
+        # Stance: foot planted, thigh rotates all the way back (toward deeper
+        # crouch). This is the push that translates the body forward.
+        thigh_osc = stride * (2 * progress - 1)
         swing_bump = 0.0
     knee_lift = swing_bump - abs(thigh_osc) * compensation
     thigh = sign * (base['thigh'] + thigh_osc)
@@ -455,8 +463,8 @@ _PAGE = r'''<!doctype html>
 </div>
 <h2>Stride</h2>
 <output id="stride-value" for="stride-slider">Step: 15°</output>
-<input id="stride-slider" aria-label="Stride amplitude" type="range" min="5" max="45" step="1" value="15">
-<div class="ends"><span>5°</span><span>small ↔ big</span><span>45°</span></div>
+<input id="stride-slider" aria-label="Stride amplitude" type="range" min="5" max="75" step="1" value="15">
+<div class="ends"><span>5°</span><span>small ↔ big</span><span>75°</span></div>
 <h2>Speed</h2>
 <output id="period-value" for="period-slider">Period: 1.60 s</output>
 <input id="period-slider" aria-label="Gait period in seconds" type="range" min="0.4" max="3.0" step="0.1" value="1.6">

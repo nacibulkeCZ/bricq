@@ -189,9 +189,10 @@ def test_stride_change_inside_range_updates_state(client):
 
 
 def test_widened_stride_range_accepts_values_above_old_cap(client):
-    response = client.post('/walk/stride', json={'stride': 40})
+    # Range widened to 75 so you can get real back-reach for push-off.
+    response = client.post('/walk/stride', json={'stride': 60})
     assert response.status_code == 200
-    assert response.get_json()['stride'] == 40
+    assert response.get_json()['stride'] == 60
 
 
 def test_period_change_outside_range_rejected(client):
