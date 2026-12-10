@@ -89,25 +89,41 @@ def test_trot_diagonal_pairs_share_phase_and_are_sign_flipped():
 
 def test_knee_extends_at_stance_extremes_to_keep_foot_planted():
     # With compensation on, the knee angle drops below the stand pose at the
-    # stance extremes (thigh at ±stride) so the foot stays on the ground
-    # instead of arcing up. Front-left has gait offset 0 in trot, so:
-    #   phase=π      → local=π → start of stance (thigh at +stride)
-    #   phase=3π/2   → local=3π/2 → mid-stance (thigh at 0)
-    # Front-left has sign=-1 so compare against the sign-flipped base.
+    # stance extremes so the foot stays on the ground instead of arcing up.
+    # Use push=0 to isolate compensation from the push-bias shift.
     stride = 20
     comp = 0.5
     base_knee = -hardware.stand_pose_for('front-left')['knee']
-    _, mid = walktest.leg_angles('front-left', 3 * math.pi / 2, stride, 'trot', comp)
+    _, mid = walktest.leg_angles(
+        'front-left', 3 * math.pi / 2, stride, 'trot', comp, 0.0)
     assert mid == base_knee
-    _, edge = walktest.leg_angles('front-left', math.pi, stride, 'trot', comp)
-    assert edge > base_knee  # -1 * (15 + (-stride*comp)) = -5, which is > -15
+    _, edge = walktest.leg_angles(
+        'front-left', math.pi, stride, 'trot', comp, 0.0)
+    assert edge > base_knee  # knee extended → closer to zero → greater (sign=-1)
 
 
 def test_zero_compensation_restores_flat_stance():
     # With compensation=0 the knee stays at the base all through stance.
     base_knee = -hardware.stand_pose_for('front-left')['knee']
-    _, knee = walktest.leg_angles('front-left', math.pi, 20, 'trot', 0.0)
+    _, knee = walktest.leg_angles(
+        'front-left', math.pi, 20, 'trot', 0.0, 0.0)
     assert knee == base_knee
+
+
+def test_push_shifts_thigh_center_backward():
+    # Push=+1 shifts the thigh oscillation center a full stride backward, so
+    # the whole sweep sits in the push-dominant region (nothing in front of
+    # the crouch). Verify the stance midpoint: with push=0 it sits at the
+    # crouch; with push=+1 it sits one stride behind. Front-right has sign=+1
+    # so the body-frame shift maps directly to the servo command.
+    stride = 20
+    base_thigh = hardware.stand_pose_for('front-right')['thigh']
+    thigh_neutral, _ = walktest.leg_angles(
+        'front-right', 3 * math.pi / 2, stride, 'trot', 0.0, 0.0)
+    assert thigh_neutral == base_thigh
+    thigh_pushed, _ = walktest.leg_angles(
+        'front-right', 3 * math.pi / 2, stride, 'trot', 0.0, 1.0)
+    assert thigh_pushed == base_thigh + stride
 
 
 def test_leg_angles_are_clamped_to_servo_range():
@@ -131,6 +147,23 @@ def test_compensation_change_inside_range_updates_state(client):
 
 def test_compensation_change_outside_range_rejected(client):
     response = client.post('/walk/compensation', json={'compensation': 5})
+    assert response.status_code == 400
+
+
+def test_state_reports_push_and_range(client):
+    body = client.get('/state').get_json()
+    assert body['push'] == walktest.PUSH
+    assert body['push_range'] == list(walktest.PUSH_RANGE)
+
+
+def test_push_change_inside_range_updates_state(client):
+    response = client.post('/walk/push', json={'push': 0.75})
+    assert response.status_code == 200
+    assert response.get_json()['push'] == 0.75
+
+
+def test_push_change_outside_range_rejected(client):
+    response = client.post('/walk/push', json={'push': 2})
     assert response.status_code == 400
 
 
