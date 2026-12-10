@@ -87,12 +87,27 @@ def test_trot_diagonal_pairs_share_phase_and_are_sign_flipped():
         assert fr_knee == -bl_knee
 
 
-def test_knee_never_dips_below_stand_pose():
-    # Knee lift is sin()≥0 during swing, 0 during stance — never a dip.
-    for gait in ('trot', 'crawl'):
-        for phase in [i * math.pi / 8 for i in range(16)]:
-            _, knee = walktest.leg_angles('front-right', phase, 20, gait)
-            assert knee >= hardware.STAND_POSE['knee']
+def test_knee_extends_at_stance_extremes_to_keep_foot_planted():
+    # With compensation on, the knee angle drops below the stand pose at the
+    # stance extremes (thigh at ±stride) so the foot stays on the ground
+    # instead of arcing up. Front-left has gait offset 0 in trot, so:
+    #   phase=π      → local=π → start of stance (thigh at +stride)
+    #   phase=3π/2   → local=3π/2 → mid-stance (thigh at 0)
+    # Front-left has sign=-1 so compare against the sign-flipped base.
+    stride = 20
+    comp = 0.5
+    base_knee = -hardware.stand_pose_for('front-left')['knee']
+    _, mid = walktest.leg_angles('front-left', 3 * math.pi / 2, stride, 'trot', comp)
+    assert mid == base_knee
+    _, edge = walktest.leg_angles('front-left', math.pi, stride, 'trot', comp)
+    assert edge > base_knee  # -1 * (15 + (-stride*comp)) = -5, which is > -15
+
+
+def test_zero_compensation_restores_flat_stance():
+    # With compensation=0 the knee stays at the base all through stance.
+    base_knee = -hardware.stand_pose_for('front-left')['knee']
+    _, knee = walktest.leg_angles('front-left', math.pi, 20, 'trot', 0.0)
+    assert knee == base_knee
 
 
 def test_leg_angles_are_clamped_to_servo_range():
@@ -102,18 +117,36 @@ def test_leg_angles_are_clamped_to_servo_range():
     assert lo <= knee <= hi
 
 
+def test_state_reports_compensation_and_range(client):
+    body = client.get('/state').get_json()
+    assert body['compensation'] == walktest.COMPENSATION
+    assert body['compensation_range'] == list(walktest.COMPENSATION_RANGE)
+
+
+def test_compensation_change_inside_range_updates_state(client):
+    response = client.post('/walk/compensation', json={'compensation': 0.7})
+    assert response.status_code == 200
+    assert response.get_json()['compensation'] == 0.7
+
+
+def test_compensation_change_outside_range_rejected(client):
+    response = client.post('/walk/compensation', json={'compensation': 5})
+    assert response.status_code == 400
+
+
 def test_crawl_has_exactly_one_leg_airborne_at_any_phase():
-    # Statically-stable crawl invariant: at any instant 3 feet are planted
-    # (knee at stand height) and only 1 is lifted.
+    # Statically-stable crawl invariant: at any instant at most one leg is in
+    # the swing (airborne) portion of its gait cycle. Check the phase window
+    # directly — knee value is no longer a reliable airborne indicator because
+    # stance compensation also moves the knee.
+    swing_end = 2 * math.pi * walktest.GAITS['crawl']['swing_fraction']
+    offsets = walktest.GAITS['crawl']['offsets']
     for phase in [i * math.pi / 32 for i in range(64)]:
-        lifted = 0
-        for leg in hardware.LEG_SIGNS:
-            sign = hardware.LEG_SIGNS[leg]
-            base_knee = hardware.stand_pose_for(leg)['knee']
-            _, knee = walktest.leg_angles(leg, phase, 20, 'crawl')
-            if abs(knee - sign * base_knee) > 0.5:
-                lifted += 1
-        assert lifted <= 1, 'crawl should never lift more than one leg at a time'
+        airborne = sum(
+            1 for offset in offsets.values()
+            if (phase + offset) % (2 * math.pi) < swing_end
+        )
+        assert airborne <= 1, 'crawl should never lift more than one leg at a time'
 
 
 def test_walk_start_launches_walker_and_state_reflects_running(client):

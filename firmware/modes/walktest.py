@@ -59,6 +59,16 @@ PERIOD_RANGE = (0.4, 3.0)
 STEP_DT = 0.05
 STRIDE_RANGE = (5, 45)
 
+# When the thigh rotates away from the stand position, the foot traces an arc
+# around the hip and arcs UP — so "stance" ends up dangling in the air except
+# for a brief tangent at thigh=0. We counter this by extending the knee in
+# proportion to |thigh_osc|: 0 = no compensation (foot barely touches), 1 =
+# the knee straightens by one degree for every degree of thigh sweep. Right
+# value depends on leg link lengths — tune live from the UI until all four
+# feet stay planted through the full stance sweep.
+COMPENSATION = 0.5
+COMPENSATION_RANGE = (0.0, 1.5)
+
 # Engage one leg (thigh + knee = 2 servos) at a time so 8 simultaneous current
 # spikes don't brown out the PSU. Order matches gait pairs: one diagonal first,
 # then the other.
@@ -71,13 +81,19 @@ def clamp(angle):
     return max(lo, min(hi, angle))
 
 
-def leg_angles(leg_name, phase, stride, gait_name):
+def leg_angles(leg_name, phase, stride, gait_name, compensation=COMPENSATION):
     """Return (thigh, knee) servo commands for one leg at a given gait phase.
 
-    Each leg cycles swing → stance. During swing the knee lifts and the thigh
-    sweeps from behind the body to in front of it (reach forward). During
-    stance the knee stays level and the thigh sweeps back the other way — the
-    foot is planted, so this is the push that moves the body forward.
+    Each leg cycles swing → stance. During swing the foot lifts and the thigh
+    reaches forward; during stance the foot stays planted and the thigh sweeps
+    back, which is the push that drives the body forward.
+
+    Because only the thigh rotates to sweep the leg, the foot would naturally
+    arc UP at the stance extremes. `compensation` extends the knee in
+    proportion to |thigh_osc| to counter that rise and keep the foot on the
+    ground across the full stance window. This same baseline is kept in the
+    swing phase so the foot is at ground level at swing start/end (smooth
+    pickup and plant), with a sine-shaped bump on top to clear obstacles.
 
     If the robot walks backwards, flip the signs on `thigh_osc` below (or the
     per-leg entries in hardware.LEG_SIGNS)."""
@@ -91,11 +107,12 @@ def leg_angles(leg_name, phase, stride, gait_name):
     if local < swing_end:
         progress = local / swing_end
         thigh_osc = stride * (2 * progress - 1)
-        knee_lift = stride * math.sin(math.pi * progress)
+        swing_bump = stride * math.sin(math.pi * progress)
     else:
         progress = (local - swing_end) / (2 * math.pi - swing_end)
         thigh_osc = stride * (1 - 2 * progress)
-        knee_lift = 0.0
+        swing_bump = 0.0
+    knee_lift = swing_bump - abs(thigh_osc) * compensation
     thigh = sign * (base['thigh'] + thigh_osc)
     knee = sign * (base['knee'] + knee_lift)
     return clamp(thigh), clamp(knee)
@@ -109,7 +126,7 @@ def create_app(bus):
         positions[channels['knee']] = None
     walk = {'thread': None, 'stop': None, 'stride': 15,
             'period': PERIOD_SECONDS, 'step_only': False,
-            'gait': DEFAULT_GAIT}
+            'gait': DEFAULT_GAIT, 'compensation': COMPENSATION}
     lock = Lock()
 
     app = Flask(__name__)
@@ -136,6 +153,8 @@ def create_app(bus):
             'step_only': walk['step_only'],
             'gait': gait_name,
             'gaits': sorted(GAITS),
+            'compensation': walk['compensation'],
+            'compensation_range': list(COMPENSATION_RANGE),
             'stand_pose': dict(hardware.STAND_POSE),
             'legs': [
                 {'leg': name,
@@ -212,6 +231,16 @@ def create_app(bus):
             raise ValueError('Gait must be one of: ' + ', '.join(sorted(GAITS)))
         return value
 
+    def parse_compensation(value):
+        lo, hi = COMPENSATION_RANGE
+        if (isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not lo <= value <= hi):
+            raise ValueError(
+                'Compensation must be between %g and %g.' % (lo, hi))
+        return round(float(value), 2)
+
     def walker(stop_event):
         start = time.monotonic()
         # Snapshot step mode at launch so a late /walk/start that flips the
@@ -226,10 +255,12 @@ def create_app(bus):
             phase = 2 * math.pi * (elapsed % period) / period
             stride = walk['stride']
             gait_name = walk['gait']
+            compensation = walk['compensation']
             thighs = {}
             knees = {}
             for name in legs:
-                thigh, knee = leg_angles(name, phase, stride, gait_name)
+                thigh, knee = leg_angles(
+                    name, phase, stride, gait_name, compensation)
                 thighs[name] = thigh
                 knees[name] = knee
             try:
@@ -278,6 +309,8 @@ def create_app(bus):
             walk['period'] = parse_period(data['period'])
         if 'gait' in data:
             walk['gait'] = parse_gait(data['gait'])
+        if 'compensation' in data:
+            walk['compensation'] = parse_compensation(data['compensation'])
         with lock:
             if not is_walking():
                 walk['step_only'] = False
@@ -296,6 +329,8 @@ def create_app(bus):
             walk['period'] = parse_period(data['period'])
         if 'gait' in data:
             walk['gait'] = parse_gait(data['gait'])
+        if 'compensation' in data:
+            walk['compensation'] = parse_compensation(data['compensation'])
         with lock:
             if is_walking():
                 raise ValueError('Walker is already running — stop it first.')
@@ -341,6 +376,16 @@ def create_app(bus):
         if not isinstance(data, dict) or 'gait' not in data:
             raise ValueError('Expected a JSON object with a "gait" field.')
         walk['gait'] = parse_gait(data['gait'])
+        with lock:
+            return jsonify(snapshot())
+
+    @app.post('/walk/compensation')
+    def _walk_compensation():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or 'compensation' not in data:
+            raise ValueError(
+                'Expected a JSON object with a "compensation" field.')
+        walk['compensation'] = parse_compensation(data['compensation'])
         with lock:
             return jsonify(snapshot())
 
@@ -416,6 +461,11 @@ _PAGE = r'''<!doctype html>
 <output id="period-value" for="period-slider">Period: 1.60 s</output>
 <input id="period-slider" aria-label="Gait period in seconds" type="range" min="0.4" max="3.0" step="0.1" value="1.6">
 <div class="ends"><span>0.4 s</span><span>fast ↔ slow</span><span>3.0 s</span></div>
+<h2>Knee compensation</h2>
+<p class="hint">Extends the knee as the thigh sweeps away from the stand pose, so the foot stays on the ground through stance instead of arcing up. If feet look like they're dancing in the air, raise this.</p>
+<output id="comp-value" for="comp-slider">Compensation: 0.50</output>
+<input id="comp-slider" aria-label="Knee compensation during stance" type="range" min="0" max="1.5" step="0.05" value="0.5">
+<div class="ends"><span>0</span><span>flat ↔ extended</span><span>1.5</span></div>
 <button id="walk-btn" type="button" disabled>Start walking</button>
 <button id="step-btn" type="button">Take one step</button>
 <button id="stand-btn" type="button">Hold stand pose</button>
@@ -431,6 +481,8 @@ const strideSlider=document.getElementById('stride-slider');
 const strideValue=document.getElementById('stride-value');
 const periodSlider=document.getElementById('period-slider');
 const periodValue=document.getElementById('period-value');
+const compSlider=document.getElementById('comp-slider');
+const compValue=document.getElementById('comp-value');
 const gaitGroup=document.getElementById('gait-group');
 const walkBtn=document.getElementById('walk-btn');
 const stepBtn=document.getElementById('step-btn');
@@ -441,6 +493,7 @@ let busy=false;
 let pollId=null;
 let strideSending=false;
 let periodSending=false;
+let compSending=false;
 let gaitSending=false;
 function currentGait(){
   const checked=gaitGroup.querySelector('input[name="gait"]:checked');
@@ -463,6 +516,10 @@ function show(data){
   if(typeof data.gait==='string'&&!gaitSending){
     const radio=gaitGroup.querySelector(`input[value="${data.gait}"]`);
     if(radio&&!radio.checked)radio.checked=true;
+  }
+  if(typeof data.compensation==='number'&&document.activeElement!==compSlider&&!compSending){
+    compSlider.value=data.compensation;
+    compValue.textContent=`Compensation: ${data.compensation.toFixed(2)}`;
   }
   const tbody=document.querySelector('#legs tbody');
   tbody.innerHTML='';
@@ -488,6 +545,9 @@ function previewStride(){
 }
 function previewPeriod(){
   periodValue.textContent=`Period: ${Number(periodSlider.value).toFixed(2)} s`;
+}
+function previewComp(){
+  compValue.textContent=`Compensation: ${Number(compSlider.value).toFixed(2)}`;
 }
 async function post(path,payload,label){
   if(busy)return;
@@ -539,6 +599,21 @@ async function sendPeriod(){
     status.textContent='Period not applied. '+error.message;
   }finally{periodSending=false;}
 }
+async function sendComp(){
+  const compensation=Number(compSlider.value);
+  compSending=true;
+  try{
+    const response=await fetch('/walk/compensation',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({compensation})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Compensation update failed');
+    show(data);
+  }catch(error){
+    status.textContent='Compensation not applied. '+error.message;
+  }finally{compSending=false;}
+}
 async function sendGait(){
   const gait=currentGait();
   gaitSending=true;
@@ -558,12 +633,17 @@ strideSlider.addEventListener('input',previewStride);
 strideSlider.addEventListener('change',sendStride);
 periodSlider.addEventListener('input',previewPeriod);
 periodSlider.addEventListener('change',sendPeriod);
+compSlider.addEventListener('input',previewComp);
+compSlider.addEventListener('change',sendComp);
 gaitGroup.addEventListener('change',sendGait);
+function walkPayload(){
+  return {stride:Number(strideSlider.value),period:Number(periodSlider.value),gait:currentGait(),compensation:Number(compSlider.value)};
+}
 walkBtn.addEventListener('click',()=>{
   if(walking){post('/walk/stop',null,'Stop');}
-  else{post('/walk/start',{stride:Number(strideSlider.value),period:Number(periodSlider.value),gait:currentGait()},'Start');}
+  else{post('/walk/start',walkPayload(),'Start');}
 });
-stepBtn.addEventListener('click',()=>post('/walk/step',{stride:Number(strideSlider.value),period:Number(periodSlider.value),gait:currentGait()},'Step'));
+stepBtn.addEventListener('click',()=>post('/walk/step',walkPayload(),'Step'));
 standBtn.addEventListener('click',()=>post('/stand',null,'Stand'));
 releaseBtn.addEventListener('click',()=>post('/release',null,'Release'));
 (async()=>{
