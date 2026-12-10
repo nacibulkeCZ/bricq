@@ -1,10 +1,17 @@
-"""Walk test: all four legs, trot gait around the baked STAND_POSE.
+"""Walk test: all four legs, trot or crawl gait around the baked STAND_POSE.
 
-Diagonal pairs move together (FL+BR share phase, FR+BL are a half-cycle out).
-Legs oscillate around hardware.STAND_POSE so the robot keeps body height while
-stepping. Stride is clamped so peak servo commands stay inside ANGLE_RANGE.
-Start-up applies the stand pose immediately; /walk/start begins the cycle;
-/walk/stop returns to the hold pose. /release is the emergency floppy."""
+Two gaits available:
+  * trot  — diagonal pairs move together (2 feet on the ground). Faster but
+            requires balance; small robots tend to tip without active lean.
+  * crawl — one foot lifted at a time (3 feet on the ground = statically
+            stable). Slower, four steps per period, far more forgiving.
+
+Each leg follows a swing-then-stance profile: during swing the foot lifts and
+reaches forward; during stance it stays planted and sweeps backward, which is
+the push that drives the body forward. Stride is clamped so peak servo commands
+stay inside ANGLE_RANGE. Start-up applies the stand pose immediately;
+/walk/start begins the cycle; /walk/stop returns to the hold pose. /release is
+the emergency floppy."""
 import json
 import math
 import os
@@ -19,13 +26,33 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware  # noqa: E402
 
 
-# Trot phasing: diagonals share phase so two feet always touch the ground.
-GAIT_OFFSETS = {
-    'front-left':  0.0,
-    'back-right':  0.0,
-    'front-right': math.pi,
-    'back-left':   math.pi,
+# Gait = per-leg phase offsets + swing_fraction (how much of the cycle each
+# foot spends in the air). Trot: diagonals share phase, 50% in the air so
+# exactly 2 feet are planted at all times. Crawl: legs cycle one-by-one with
+# a 25% swing window so 3 feet are always planted (statically stable).
+GAITS = {
+    'trot': {
+        'offsets': {
+            'front-left':  0.0,
+            'back-right':  0.0,
+            'front-right': math.pi,
+            'back-left':   math.pi,
+        },
+        'swing_fraction': 0.5,
+    },
+    'crawl': {
+        # BL → FL → BR → FR. Lifting a back leg first makes room for the
+        # diagonal front leg to swing into the vacated space next.
+        'offsets': {
+            'back-left':   0.0,
+            'front-left':  math.pi / 2,
+            'back-right':  math.pi,
+            'front-right': 3 * math.pi / 2,
+        },
+        'swing_fraction': 0.25,
+    },
 }
+DEFAULT_GAIT = 'crawl'
 
 PERIOD_SECONDS = 1.6
 PERIOD_RANGE = (0.4, 3.0)
@@ -44,17 +71,31 @@ def clamp(angle):
     return max(lo, min(hi, angle))
 
 
-def leg_angles(leg_name, phase, stride):
+def leg_angles(leg_name, phase, stride, gait_name):
     """Return (thigh, knee) servo commands for one leg at a given gait phase.
 
-    Oscillates around the per-leg stand pose (STAND_POSE + LEG_OFFSETS). Knee
-    only lifts (never dips below the pose) using max(0, cos) so the foot clears
-    the ground during swing but stays planted during stance."""
+    Each leg cycles swing → stance. During swing the knee lifts and the thigh
+    sweeps from behind the body to in front of it (reach forward). During
+    stance the knee stays level and the thigh sweeps back the other way — the
+    foot is planted, so this is the push that moves the body forward.
+
+    If the robot walks backwards, flip the signs on `thigh_osc` below (or the
+    per-leg entries in hardware.LEG_SIGNS)."""
     sign = hardware.LEG_SIGNS[leg_name]
-    offset = GAIT_OFFSETS[leg_name]
+    gait = GAITS[gait_name]
+    offset = gait['offsets'][leg_name]
+    swing_frac = gait['swing_fraction']
     base = hardware.stand_pose_for(leg_name)
-    thigh_osc = -stride * math.sin(phase + offset)
-    knee_lift = stride * max(0.0, math.cos(phase + offset))
+    local = (phase + offset) % (2 * math.pi)
+    swing_end = 2 * math.pi * swing_frac
+    if local < swing_end:
+        progress = local / swing_end
+        thigh_osc = stride * (2 * progress - 1)
+        knee_lift = stride * math.sin(math.pi * progress)
+    else:
+        progress = (local - swing_end) / (2 * math.pi - swing_end)
+        thigh_osc = stride * (1 - 2 * progress)
+        knee_lift = 0.0
     thigh = sign * (base['thigh'] + thigh_osc)
     knee = sign * (base['knee'] + knee_lift)
     return clamp(thigh), clamp(knee)
@@ -67,7 +108,8 @@ def create_app(bus):
         positions[channels['thigh']] = None
         positions[channels['knee']] = None
     walk = {'thread': None, 'stop': None, 'stride': 15,
-            'period': PERIOD_SECONDS, 'step_only': False}
+            'period': PERIOD_SECONDS, 'step_only': False,
+            'gait': DEFAULT_GAIT}
     lock = Lock()
 
     app = Flask(__name__)
@@ -83,6 +125,8 @@ def create_app(bus):
         return thread is not None and thread.is_alive()
 
     def snapshot():
+        gait_name = walk['gait']
+        offsets = GAITS[gait_name]['offsets']
         return {
             'walking': is_walking(),
             'stride': walk['stride'],
@@ -90,11 +134,13 @@ def create_app(bus):
             'period': walk['period'],
             'period_range': list(PERIOD_RANGE),
             'step_only': walk['step_only'],
+            'gait': gait_name,
+            'gaits': sorted(GAITS),
             'stand_pose': dict(hardware.STAND_POSE),
             'legs': [
                 {'leg': name,
                  'sign': hardware.LEG_SIGNS[name],
-                 'offset_deg': int(round(math.degrees(GAIT_OFFSETS[name]))),
+                 'offset_deg': int(round(math.degrees(offsets[name]))),
                  'thigh_channel': channels['thigh'],
                  'knee_channel': channels['knee'],
                  'thigh_angle': positions[channels['thigh']],
@@ -161,6 +207,11 @@ def create_app(bus):
             raise ValueError('Period must be between %g and %g seconds.' % (lo, hi))
         return round(float(value), 2)
 
+    def parse_gait(value):
+        if value not in GAITS:
+            raise ValueError('Gait must be one of: ' + ', '.join(sorted(GAITS)))
+        return value
+
     def walker(stop_event):
         start = time.monotonic()
         # Snapshot step mode at launch so a late /walk/start that flips the
@@ -174,10 +225,11 @@ def create_app(bus):
             period = walk['period']
             phase = 2 * math.pi * (elapsed % period) / period
             stride = walk['stride']
+            gait_name = walk['gait']
             thighs = {}
             knees = {}
             for name in legs:
-                thigh, knee = leg_angles(name, phase, stride)
+                thigh, knee = leg_angles(name, phase, stride, gait_name)
                 thighs[name] = thigh
                 knees[name] = knee
             try:
@@ -224,6 +276,8 @@ def create_app(bus):
             walk['stride'] = parse_stride(data['stride'])
         if 'period' in data:
             walk['period'] = parse_period(data['period'])
+        if 'gait' in data:
+            walk['gait'] = parse_gait(data['gait'])
         with lock:
             if not is_walking():
                 walk['step_only'] = False
@@ -240,6 +294,8 @@ def create_app(bus):
             walk['stride'] = parse_stride(data['stride'])
         if 'period' in data:
             walk['period'] = parse_period(data['period'])
+        if 'gait' in data:
+            walk['gait'] = parse_gait(data['gait'])
         with lock:
             if is_walking():
                 raise ValueError('Walker is already running — stop it first.')
@@ -276,6 +332,15 @@ def create_app(bus):
         if not isinstance(data, dict) or 'period' not in data:
             raise ValueError('Expected a JSON object with a "period" field.')
         walk['period'] = parse_period(data['period'])
+        with lock:
+            return jsonify(snapshot())
+
+    @app.post('/walk/gait')
+    def _walk_gait():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or 'gait' not in data:
+            raise ValueError('Expected a JSON object with a "gait" field.')
+        walk['gait'] = parse_gait(data['gait'])
         with lock:
             return jsonify(snapshot())
 
@@ -332,12 +397,17 @@ _PAGE = r'''<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>BRICQ walktest</title>
 <style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:30px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:30px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}.gait{display:flex;gap:8px;margin:12px 0}.gait label{flex:1;background:#0b1220;border:1px solid #34455d;border-radius:9px;padding:10px 14px;cursor:pointer;text-align:center}.gait input{display:none}.gait input:checked+span{color:#fff}.gait label:has(input:checked){background:#2563eb;border-color:#2563eb}
 </style>
 <h1>Walk test</h1>
-<p>Trot gait: diagonal pairs move together, so two feet are always on the ground. Legs oscillate around the baked stand pose. Start with a small stride.</p>
+<p>Pick a gait, then start with a small stride. <b>Crawl</b> lifts one foot at a time (3 feet always planted — statically stable). <b>Trot</b> moves diagonal pairs together (2 feet planted — faster but tippier).</p>
 <p id="status" role="status">Connecting…</p>
 <section>
+<h2>Gait</h2>
+<div class="gait" id="gait-group">
+  <label><input type="radio" name="gait" value="crawl" checked><span>Crawl (stable)</span></label>
+  <label><input type="radio" name="gait" value="trot"><span>Trot (fast)</span></label>
+</div>
 <h2>Stride</h2>
 <output id="stride-value" for="stride-slider">Step: 15°</output>
 <input id="stride-slider" aria-label="Stride amplitude" type="range" min="5" max="45" step="1" value="15">
@@ -361,6 +431,7 @@ const strideSlider=document.getElementById('stride-slider');
 const strideValue=document.getElementById('stride-value');
 const periodSlider=document.getElementById('period-slider');
 const periodValue=document.getElementById('period-value');
+const gaitGroup=document.getElementById('gait-group');
 const walkBtn=document.getElementById('walk-btn');
 const stepBtn=document.getElementById('step-btn');
 const standBtn=document.getElementById('stand-btn');
@@ -370,6 +441,11 @@ let busy=false;
 let pollId=null;
 let strideSending=false;
 let periodSending=false;
+let gaitSending=false;
+function currentGait(){
+  const checked=gaitGroup.querySelector('input[name="gait"]:checked');
+  return checked?checked.value:'crawl';
+}
 function fmt(a){return a===null?'—':`${a>0?'+':''}${a}°`}
 function show(data){
   walking=!!data.walking;
@@ -383,6 +459,10 @@ function show(data){
   if(typeof data.period==='number'&&document.activeElement!==periodSlider&&!periodSending){
     periodSlider.value=data.period;
     periodValue.textContent=`Period: ${data.period.toFixed(2)} s`;
+  }
+  if(typeof data.gait==='string'&&!gaitSending){
+    const radio=gaitGroup.querySelector(`input[value="${data.gait}"]`);
+    if(radio&&!radio.checked)radio.checked=true;
   }
   const tbody=document.querySelector('#legs tbody');
   tbody.innerHTML='';
@@ -459,15 +539,31 @@ async function sendPeriod(){
     status.textContent='Period not applied. '+error.message;
   }finally{periodSending=false;}
 }
+async function sendGait(){
+  const gait=currentGait();
+  gaitSending=true;
+  try{
+    const response=await fetch('/walk/gait',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({gait})
+    });
+    const data=await response.json();
+    if(!response.ok)throw Error(data.error||'Gait change failed');
+    show(data);
+  }catch(error){
+    status.textContent='Gait not applied. '+error.message;
+  }finally{gaitSending=false;}
+}
 strideSlider.addEventListener('input',previewStride);
 strideSlider.addEventListener('change',sendStride);
 periodSlider.addEventListener('input',previewPeriod);
 periodSlider.addEventListener('change',sendPeriod);
+gaitGroup.addEventListener('change',sendGait);
 walkBtn.addEventListener('click',()=>{
   if(walking){post('/walk/stop',null,'Stop');}
-  else{post('/walk/start',{stride:Number(strideSlider.value),period:Number(periodSlider.value)},'Start');}
+  else{post('/walk/start',{stride:Number(strideSlider.value),period:Number(periodSlider.value),gait:currentGait()},'Start');}
 });
-stepBtn.addEventListener('click',()=>post('/walk/step',{stride:Number(strideSlider.value),period:Number(periodSlider.value)},'Step'));
+stepBtn.addEventListener('click',()=>post('/walk/step',{stride:Number(strideSlider.value),period:Number(periodSlider.value),gait:currentGait()},'Step'));
 standBtn.addEventListener('click',()=>post('/stand',null,'Stand'));
 releaseBtn.addEventListener('click',()=>post('/release',null,'Release'));
 (async()=>{

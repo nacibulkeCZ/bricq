@@ -32,8 +32,21 @@ def test_startup_applies_stand_pose_to_every_leg(bus):
     assert bus.positions[9] == -hardware.STAND_POSE['knee']
 
 
-def test_state_reports_trot_phasing(client):
+def test_state_reports_crawl_phasing_by_default(client):
     body = client.get('/state').get_json()
+    assert body['gait'] == 'crawl'
+    offsets = {entry['leg']: entry['offset_deg'] for entry in body['legs']}
+    # Crawl wave order: BL → FL → BR → FR, each spaced a quarter cycle apart.
+    assert offsets['back-left'] == 0
+    assert offsets['front-left'] == 90
+    assert offsets['back-right'] == 180
+    assert offsets['front-right'] == 270
+
+
+def test_state_reports_trot_phasing_after_switch(client):
+    client.post('/walk/gait', json={'gait': 'trot'})
+    body = client.get('/state').get_json()
+    assert body['gait'] == 'trot'
     offsets = {entry['leg']: entry['offset_deg'] for entry in body['legs']}
     assert offsets['front-left'] == 0
     assert offsets['back-right'] == 0
@@ -41,18 +54,29 @@ def test_state_reports_trot_phasing(client):
     assert offsets['back-left'] == 180
 
 
+def test_state_lists_available_gaits(client):
+    body = client.get('/state').get_json()
+    assert 'crawl' in body['gaits']
+    assert 'trot' in body['gaits']
+
+
+def test_walk_gait_rejects_unknown(client):
+    response = client.post('/walk/gait', json={'gait': 'gallop'})
+    assert response.status_code == 400
+
+
 def test_state_reports_stand_pose_constants(client):
     body = client.get('/state').get_json()
     assert body['stand_pose'] == hardware.STAND_POSE
 
 
-def test_diagonal_pair_shares_phase_and_opposite_pair_is_mirrored():
+def test_trot_diagonal_pairs_share_phase_and_are_sign_flipped():
     stride = 20
     for phase in (0.0, math.pi / 3, math.pi, 1.7 * math.pi):
-        fl_thigh, fl_knee = walktest.leg_angles('front-left', phase, stride)
-        br_thigh, br_knee = walktest.leg_angles('back-right', phase, stride)
-        fr_thigh, fr_knee = walktest.leg_angles('front-right', phase, stride)
-        bl_thigh, bl_knee = walktest.leg_angles('back-left', phase, stride)
+        fl_thigh, fl_knee = walktest.leg_angles('front-left', phase, stride, 'trot')
+        br_thigh, br_knee = walktest.leg_angles('back-right', phase, stride, 'trot')
+        fr_thigh, fr_knee = walktest.leg_angles('front-right', phase, stride, 'trot')
+        bl_thigh, bl_knee = walktest.leg_angles('back-left', phase, stride, 'trot')
         # Front-left (sign=-1) and back-right (sign=+1) share gait phase
         # but are sign-flipped — the mirrored servo convention cancels the
         # body-frame "same motion" into opposite servo commands.
@@ -64,17 +88,32 @@ def test_diagonal_pair_shares_phase_and_opposite_pair_is_mirrored():
 
 
 def test_knee_never_dips_below_stand_pose():
-    # max(0, cos) → knee only lifts (positive delta), never drops.
-    for phase in [i * math.pi / 8 for i in range(16)]:
-        _, knee = walktest.leg_angles('front-right', phase, stride=20)
-        assert knee >= hardware.STAND_POSE['knee']
+    # Knee lift is sin()≥0 during swing, 0 during stance — never a dip.
+    for gait in ('trot', 'crawl'):
+        for phase in [i * math.pi / 8 for i in range(16)]:
+            _, knee = walktest.leg_angles('front-right', phase, 20, gait)
+            assert knee >= hardware.STAND_POSE['knee']
 
 
 def test_leg_angles_are_clamped_to_servo_range():
     # Extreme stride would push knee past 90°; clamp protects the servo.
-    _, knee = walktest.leg_angles('front-right', phase=0.0, stride=1000)
+    _, knee = walktest.leg_angles('front-right', 0.0, 1000, 'trot')
     lo, hi = hardware.ANGLE_RANGE
     assert lo <= knee <= hi
+
+
+def test_crawl_has_exactly_one_leg_airborne_at_any_phase():
+    # Statically-stable crawl invariant: at any instant 3 feet are planted
+    # (knee at stand height) and only 1 is lifted.
+    for phase in [i * math.pi / 32 for i in range(64)]:
+        lifted = 0
+        for leg in hardware.LEG_SIGNS:
+            sign = hardware.LEG_SIGNS[leg]
+            base_knee = hardware.stand_pose_for(leg)['knee']
+            _, knee = walktest.leg_angles(leg, phase, 20, 'crawl')
+            if abs(knee - sign * base_knee) > 0.5:
+                lifted += 1
+        assert lifted <= 1, 'crawl should never lift more than one leg at a time'
 
 
 def test_walk_start_launches_walker_and_state_reflects_running(client):
