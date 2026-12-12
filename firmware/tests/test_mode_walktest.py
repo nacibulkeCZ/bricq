@@ -36,10 +36,7 @@ def test_state_reports_crawl_phasing_by_default(client):
     body = client.get('/state').get_json()
     assert body['gait'] == 'crawl'
     offsets = {entry['leg']: entry['offset_deg'] for entry in body['legs']}
-    # Offsets spaced a quarter cycle apart. Note the actual *swing order* is
-    # BL → FR → BR → FL (because `local = (phase + offset) % 2π` means a
-    # larger offset puts the leg further ahead in its own cycle, so smaller
-    # offsets reach the swing window first).
+    # Crawl wave order: BL → FL → BR → FR, each spaced a quarter cycle apart.
     assert offsets['back-left'] == 0
     assert offsets['front-left'] == 90
     assert offsets['back-right'] == 180
@@ -90,15 +87,6 @@ def test_trot_diagonal_pairs_share_phase_and_are_sign_flipped():
         assert fr_knee == -bl_knee
 
 
-# Front-left has offset=0, so its local phase == global phase. For a given
-# swing_fraction f, FL's stance window is [2πf, 2π); its edge (freshly planted,
-# thigh_osc at +stride) is phase=2πf, and its symmetric midpoint (thigh_osc=0
-# when push=0) is phase=π(1+f).
-_TROT_SWING_FRAC = walktest.GAITS['trot']['swing_fraction']
-_FL_STANCE_EDGE_PHASE = 2 * math.pi * _TROT_SWING_FRAC
-_FL_STANCE_MID_PHASE = math.pi * (1 + _TROT_SWING_FRAC)
-
-
 def test_knee_extends_at_stance_extremes_to_keep_foot_planted():
     # With compensation on, the knee angle drops below the stand pose at the
     # stance extremes so the foot stays on the ground instead of arcing up.
@@ -107,21 +95,18 @@ def test_knee_extends_at_stance_extremes_to_keep_foot_planted():
     comp = 0.5
     base_knee = -hardware.stand_pose_for('front-left')['knee']
     _, mid = walktest.leg_angles(
-        'front-left', _FL_STANCE_MID_PHASE, stride, 'trot', comp, 0.0)
+        'front-left', 3 * math.pi / 2, stride, 'trot', comp, 0.0)
     assert mid == base_knee
     _, edge = walktest.leg_angles(
-        'front-left', _FL_STANCE_EDGE_PHASE, stride, 'trot', comp, 0.0)
-    # Knee extended → stand-pose knee value shifted toward zero. Direction of
-    # the shift depends on the sign of base_knee (which flips with STAND_POSE),
-    # so test "moved toward zero" regardless of which side of zero we're on.
-    assert abs(edge) < abs(base_knee)
+        'front-left', math.pi, stride, 'trot', comp, 0.0)
+    assert edge > base_knee  # knee extended → closer to zero → greater (sign=-1)
 
 
 def test_zero_compensation_restores_flat_stance():
     # With compensation=0 the knee stays at the base all through stance.
     base_knee = -hardware.stand_pose_for('front-left')['knee']
     _, knee = walktest.leg_angles(
-        'front-left', _FL_STANCE_EDGE_PHASE, 20, 'trot', 0.0, 0.0)
+        'front-left', math.pi, 20, 'trot', 0.0, 0.0)
     assert knee == base_knee
 
 
@@ -131,17 +116,13 @@ def test_push_shifts_thigh_center_backward():
     # the crouch). Verify the stance midpoint: with push=0 it sits at the
     # crouch; with push=+1 it sits one stride behind. Front-right has sign=+1
     # so the body-frame shift maps directly to the servo command.
-    # Front-right has offset=π, so its stance midpoint sits half a cycle
-    # earlier than front-left's (a full cycle apart would wrap around, so
-    # subtracting π gets the equivalent phase inside [0, 2π)).
-    fr_stance_mid_phase = (_FL_STANCE_MID_PHASE - math.pi) % (2 * math.pi)
     stride = 20
     base_thigh = hardware.stand_pose_for('front-right')['thigh']
     thigh_neutral, _ = walktest.leg_angles(
-        'front-right', fr_stance_mid_phase, stride, 'trot', 0.0, 0.0)
+        'front-right', 3 * math.pi / 2, stride, 'trot', 0.0, 0.0)
     assert thigh_neutral == base_thigh
     thigh_pushed, _ = walktest.leg_angles(
-        'front-right', fr_stance_mid_phase, stride, 'trot', 0.0, 1.0)
+        'front-right', 3 * math.pi / 2, stride, 'trot', 0.0, 1.0)
     assert thigh_pushed == base_thigh + stride
 
 

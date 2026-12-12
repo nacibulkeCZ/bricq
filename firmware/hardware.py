@@ -40,10 +40,7 @@ LEG_SIGNS = {
 
 # Whole-body crouch that holds the robot stably on four feet. Tuned live in
 # `bricq stand`. Walk-style modes should oscillate around this pose, not zero.
-# Negative values put the thigh back and the knee pointing forward — the
-# Boston-Dynamics-Spot-style stance, elbows-under-shoulders, that's more stable
-# than the mirror "elbow-forward / knee-back" configuration.
-STAND_POSE = {'thigh': -27, 'knee': -15}
+STAND_POSE = {'thigh': 27, 'knee': 15}
 
 # Per-leg body-frame offset added on top of STAND_POSE before sign-flip.
 # Compensates for residual mechanical asymmetry once SERVO_TRIMS has pinned
