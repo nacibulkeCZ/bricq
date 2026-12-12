@@ -1,10 +1,14 @@
 """Walk test: all four legs, trot or crawl gait around the baked STAND_POSE.
 
 Two gaits available:
-  * trot  — diagonal pairs move together (2 feet on the ground). Faster but
-            requires balance; small robots tend to tip without active lean.
-  * crawl — one foot lifted at a time (3 feet on the ground = statically
-            stable). Slower, four steps per period, far more forgiving.
+  * trot  — diagonal pairs move together. Each pair swings for 40% of the
+            cycle, giving two 10% windows per cycle where all four feet are
+            planted (the "stable beat" between swings). Faster but still
+            needs balance; small robots tend to tip without active lean.
+  * crawl — one foot lifted at a time with four 5% all-planted windows per
+            cycle between swings. Slower, far more forgiving — statically
+            stable because at any moment at least three feet are down and
+            usually all four.
 
 Each leg follows a swing-then-stance profile: during swing the foot lifts and
 reaches forward; during stance it stays planted and sweeps backward, which is
@@ -26,10 +30,26 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware  # noqa: E402
 
 
-# Gait = per-leg phase offsets + swing_fraction (how much of the cycle each
-# foot spends in the air). Trot: diagonals share phase, 50% in the air so
-# exactly 2 feet are planted at all times. Crawl: legs cycle one-by-one with
-# a 25% swing window so 3 feet are always planted (statically stable).
+# Gait = per-leg phase offsets + swing_fraction (how much of each leg's cycle
+# the foot spends in the air). The remainder is stance (planted, sweeping
+# backward to push the body forward).
+#
+# Swing fractions are tuned to leave a *stable-support gap* — a fraction of
+# the cycle where NO leg is swinging and all four feet are on the ground.
+# Without this gap (swing_frac=0.5 trot / 0.25 crawl), swings tile the cycle
+# perfectly and the robot is always mid-transition with no settled moment.
+# Spot-style gaits (what we want visually) have a clear "all planted, then
+# one leg lifts" rhythm — the gaps below produce that beat.
+#
+# Trot: diagonals share phase. 40% swing per pair ⇒ 20% of the cycle (split
+# into two 10% windows) has all four feet planted.
+#
+# Crawl: legs cycle one-by-one with 20% swing each. 4 × 20% = 80%, leaving
+# 20% total (split into four 5% windows) of all-four-planted stable phase
+# between each swing. Swing order (because `local = (phase + offset) % 2π`
+# means higher offset = further along in its own cycle, so lower offset swings
+# first) is BL → FR → BR → FL — consecutive diagonals, which keeps the COM
+# shifts small between swings.
 GAITS = {
     'trot': {
         'offsets': {
@@ -38,18 +58,16 @@ GAITS = {
             'front-right': math.pi,
             'back-left':   math.pi,
         },
-        'swing_fraction': 0.5,
+        'swing_fraction': 0.4,
     },
     'crawl': {
-        # BL → FL → BR → FR. Lifting a back leg first makes room for the
-        # diagonal front leg to swing into the vacated space next.
         'offsets': {
             'back-left':   0.0,
             'front-left':  math.pi / 2,
             'back-right':  math.pi,
             'front-right': 3 * math.pi / 2,
         },
-        'swing_fraction': 0.25,
+        'swing_fraction': 0.2,
     },
 }
 DEFAULT_GAIT = 'crawl'
@@ -118,6 +136,12 @@ def leg_angles(leg_name, phase, stride, gait_name,
     offset = gait['offsets'][leg_name]
     swing_frac = gait['swing_fraction']
     base = hardware.stand_pose_for(leg_name)
+    # STAND_POSE['knee'] sign tells us which way is "more bent": positive-knee
+    # pose (old back-pointing-knee) bends further by *adding*, negative-knee
+    # pose (Spot-style forward tuck) bends further by *subtracting*. We need
+    # swing_bump to always flex the knee (lift the foot) and compensation to
+    # always extend it (push the foot down) regardless of pose direction.
+    knee_bend = 1 if base['knee'] >= 0 else -1
     local = (phase + offset) % (2 * math.pi)
     swing_end = 2 * math.pi * swing_frac
     push_shift = stride * push
@@ -129,7 +153,7 @@ def leg_angles(leg_name, phase, stride, gait_name,
         progress = (local - swing_end) / (2 * math.pi - swing_end)
         thigh_osc = stride * (1 - 2 * progress) + push_shift
         swing_bump = 0.0
-    knee_lift = swing_bump - abs(thigh_osc) * compensation
+    knee_lift = knee_bend * (swing_bump - abs(thigh_osc) * compensation)
     thigh = sign * (base['thigh'] + thigh_osc)
     knee = sign * (base['knee'] + knee_lift)
     return clamp(thigh), clamp(knee)
@@ -488,7 +512,7 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:30px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:12px;margin-right:8px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}.gait{display:flex;gap:8px;margin:12px 0}.gait label{flex:1;background:#0b1220;border:1px solid #34455d;border-radius:9px;padding:10px 14px;cursor:pointer;text-align:center}.gait input{display:none}.gait input:checked+span{color:#fff}.gait label:has(input:checked){background:#2563eb;border-color:#2563eb}
 </style>
 <h1>Walk test</h1>
-<p>Pick a gait, then start with a small stride. <b>Crawl</b> lifts one foot at a time (3 feet always planted — statically stable). <b>Trot</b> moves diagonal pairs together (2 feet planted — faster but tippier).</p>
+<p>Pick a gait, then start with a small stride. <b>Crawl</b> lifts one foot at a time with a brief all-four-planted beat between each swing — statically stable. <b>Trot</b> swings diagonal pairs with a short all-four-planted settle between pairs — faster, tippier.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <h2>Gait</h2>
