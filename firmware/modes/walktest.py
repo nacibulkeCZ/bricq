@@ -129,8 +129,8 @@ def leg_angles(leg_name, phase, stride, gait_name,
     rotated from the stand position, to counter the arc-up effect that would
     otherwise leave the foot dangling during stance.
 
-    If the robot ever walks backwards again, swap the two thigh_osc formulas
-    below (equivalent to negating the sweep)."""
+    If the robot walks backwards, flip the signs on `thigh_osc` below (or the
+    per-leg entries in hardware.LEG_SIGNS)."""
     sign = hardware.LEG_SIGNS[leg_name]
     gait = GAITS[gait_name]
     offset = gait['offsets'][leg_name]
@@ -146,18 +146,12 @@ def leg_angles(leg_name, phase, stride, gait_name,
     swing_end = 2 * math.pi * swing_frac
     push_shift = stride * push
     if local < swing_end:
-        # Swing: foot lifts off and rotates toward the forward-plant extreme,
-        # ending at thigh_osc = -stride (the position the next stance will
-        # push away from).
         progress = local / swing_end
-        thigh_osc = stride * (1 - 2 * progress) + push_shift
+        thigh_osc = stride * (2 * progress - 1) + push_shift
         swing_bump = stride * math.sin(math.pi * progress)
     else:
-        # Stance: foot planted, thigh rotates the other way. In body frame the
-        # foot sweeps from the plant (-stride) back to the push-off extreme
-        # (+stride) — which translates the body forward in world frame.
         progress = (local - swing_end) / (2 * math.pi - swing_end)
-        thigh_osc = stride * (2 * progress - 1) + push_shift
+        thigh_osc = stride * (1 - 2 * progress) + push_shift
         swing_bump = 0.0
     knee_lift = knee_bend * (swing_bump - abs(thigh_osc) * compensation)
     thigh = sign * (base['thigh'] + thigh_osc)
