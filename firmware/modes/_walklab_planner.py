@@ -96,9 +96,11 @@ SERVO_FLIP = {
 
 # ---------- CoM / stability ----------
 
-# Estimated body CoM in body frame (mm). Measured by finger-balance test:
-# robot balances with fingers ~15 mm behind body center, so CoM is at x=-15.
-BODY_COM_XY = (-15.0, 0.0)
+# Estimated body CoM in body frame (mm). Balance point is 15 mm toward the
+# back legs. The intuitive sign (-15) made tipping worse at 10mm, so using
+# +15 — likely because the planner's +x axis maps to the robot's physical
+# backward direction (inherited from the global thigh-SERVO_FLIP=-1 setup).
+BODY_COM_XY = (15.0, 0.0)
 COM_UNCERTAINTY_MM = 5.0
 
 # Required clearance from CoM projection to the nearest support-polygon edge.
