@@ -69,14 +69,18 @@ REF_TOE = {
     'back-right':  (+INWARD_TOE_X, STAND_HEIGHT),
 }
 
-# Which IK branch keeps the knee forward in body frame for the inward stance.
-# Derived by hand from REF_TOE and the hip position — do not change without
-# re-deriving: wrong branch flips the knee bend and the leg hits itself.
+# Which IK branch matches the operator's observed stance ("front knees outward,
+# back knees inward" — both knees forward in body frame, i.e. knee_x > hip_x
+# per leg). For a toe at REF_TOE, the KNEE_BACKWARD solution puts the knee
+# forward of the thigh line on ALL four legs for this geometry — not the
+# KNEE_FORWARD solution. Don't change without re-deriving from REF_TOE + HIPS:
+# the wrong branch commands motion in the opposite assembly and saturates the
+# knee servo several times faster than necessary.
 IK_BRANCH = {
     'front-left':  kin.BRANCH_KNEE_BACKWARD,
     'front-right': kin.BRANCH_KNEE_BACKWARD,
-    'back-left':   kin.BRANCH_KNEE_FORWARD,
-    'back-right':  kin.BRANCH_KNEE_FORWARD,
+    'back-left':   kin.BRANCH_KNEE_BACKWARD,
+    'back-right':  kin.BRANCH_KNEE_BACKWARD,
 }
 
 # Per-leg per-joint mounting flip. Hardware bring-up: all four thighs moved

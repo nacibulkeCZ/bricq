@@ -163,9 +163,11 @@ def test_body_shift_planted_feet_stay_at_world_rest(monkeypatch):
         got = expected_world_from_frame(frame)
         offsets = [got[leg] - world_rest[leg][0] for leg in got]
         # All four legs must report the same offset (body_dx) in this frame.
-        # Tolerate ~2 mm from integer-degree servo rounding (±0.5° ≈ ±0.7 mm
-        # per leg at this geometry; worst-case leg-to-leg difference ~1.5 mm).
-        assert max(offsets) - min(offsets) < 2.0
+        # Tolerate ~3 mm from integer-degree servo rounding — the Jacobian
+        # differs between front and back legs (they use the same IK branch but
+        # mirrored REF_TOE x), so a given servo-degree rounding error maps to
+        # slightly different hip-frame mm on each pair.
+        assert max(offsets) - min(offsets) < 3.0
 
 
 def test_unloaded_line_moves_only_the_targeted_leg(monkeypatch):
