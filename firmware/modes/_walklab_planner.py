@@ -690,7 +690,7 @@ TROT_HALF_SECONDS = 0.50
 
 
 def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
-               lift_mm=LIFT_HEIGHT_MM):
+               lift_mm=LIFT_HEIGHT_MM, stride_scale=None):
     """Experimental diagonal-pair trot, starting and ending at reference.
 
     Each half-cycle swings one diagonal pair forward in a paw arc that peaks
@@ -718,8 +718,9 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
     duration = TROT_HALF_SECONDS / speed
     # At least four intervals preserve lift/landing even at low frame rates.
     steps = max(4, int(math.ceil(duration * hz)))
+    scales = TROT_STRIDE_SCALE if stride_scale is None else stride_scale
     strides = {leg: (stride_left_mm if leg in LEFT_LEGS else stride_right_mm)
-                    * TROT_STRIDE_SCALE.get(leg, 1.0)
+                    * scales.get(leg, 1.0)
                for leg in HIPS}
     frames = []
     for half, swing_pair in enumerate(TROT_PAIRS):

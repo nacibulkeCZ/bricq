@@ -32,6 +32,7 @@ FORWARD_RANGE_MM = (-70.0, 70.0)   # negative = reverse
 TURN_RANGE = (-1.0, 1.0)           # -1 full left, +1 full right
 SPEED_RANGE = planner.SPEED_RANGE  # share walklab's bounds
 DEFAULT_LIFT_MM = 10.0
+STRIDE_SCALE_RANGE = (0.5, 2.0)    # per-leg trot stride multiplier bounds
 
 HEARTBEAT_TIMEOUT_SECONDS = 2.0    # UI auto-pings every 500ms
 
@@ -51,6 +52,7 @@ class Walker:
         self._turn_rate = 0.0
         self._speed = 1.0
         self._lift_mm = DEFAULT_LIFT_MM
+        self._stride_scale = dict(planner.TROT_STRIDE_SCALE)
         self._gait = 'crawl'
         self._cycles_completed = 0
         self._heartbeat_deadline = 0.0
@@ -77,6 +79,8 @@ class Walker:
                 'speed': self._speed,
                 'lift_mm': self._lift_mm,
                 'lift_range': list(planner.LIFT_RANGE_MM),
+                'stride_scale': dict(self._stride_scale),
+                'stride_scale_range': list(STRIDE_SCALE_RANGE),
                 'gait': self._gait,
                 'cycles_completed': self._cycles_completed,
                 'last_cycle_name': self._last_cycle_name,
@@ -100,7 +104,8 @@ class Walker:
             raise ValueError('%s must be between %g and %g' % (label, lo, hi))
         return float(value)
 
-    def update_inputs(self, forward_mm=None, turn_rate=None, speed=None, lift_mm=None):
+    def update_inputs(self, forward_mm=None, turn_rate=None, speed=None, lift_mm=None,
+                      stride_scale=None):
         with self._lock:
             if forward_mm is not None:
                 self._forward_mm = self._clamp(forward_mm, 'forward_mm', FORWARD_RANGE_MM)
@@ -110,6 +115,14 @@ class Walker:
                 self._speed = self._clamp(speed, 'speed', SPEED_RANGE)
             if lift_mm is not None:
                 self._lift_mm = self._clamp(lift_mm, 'lift_mm', planner.LIFT_RANGE_MM)
+            if stride_scale is not None:
+                if not isinstance(stride_scale, dict):
+                    raise ValueError('stride_scale must be an object keyed by leg')
+                for leg, value in stride_scale.items():
+                    if leg not in self._stride_scale:
+                        raise ValueError('unknown leg in stride_scale: %r' % leg)
+                    self._stride_scale[leg] = self._clamp(
+                        value, 'stride_scale[%s]' % leg, STRIDE_SCALE_RANGE)
 
     # ---- lifecycle ----
 
@@ -179,6 +192,8 @@ class Walker:
                     turn = self._turn_rate
                     spd = self._speed
                     lift = self._lift_mm
+                    scale = dict(self._stride_scale)
+                    gait = self._gait
                 stride_left = fwd * (1 - turn)
                 stride_right = fwd * (1 + turn)
                 # Zero-input short-circuit: hold stand pose instead of running
@@ -189,13 +204,13 @@ class Walker:
                     stop_event.wait(0.1)
                     continue
                 try:
-                    build_cycle = planner.trot_cycle if self._gait == 'trot' else planner.arcing_cycle
-                    cycle = build_cycle(
-                        stride_left_mm=stride_left,
-                        stride_right_mm=stride_right,
-                        speed=spd,
-                        lift_mm=lift,
-                    )
+                    kwargs = dict(stride_left_mm=stride_left,
+                                  stride_right_mm=stride_right,
+                                  speed=spd, lift_mm=lift)
+                    if gait == 'trot':
+                        cycle = planner.trot_cycle(stride_scale=scale, **kwargs)
+                    else:
+                        cycle = planner.arcing_cycle(**kwargs)
                 except planner.PlanError as error:
                     # Infeasible parameters (e.g. servo range or polygon). Hold
                     # the stand pose for a tick and keep looping — operator can
@@ -306,6 +321,7 @@ def create_app(bus):
             turn_rate=data.get('turn_rate'),
             speed=data.get('speed'),
             lift_mm=data.get('lift_mm'),
+            stride_scale=data.get('stride_scale'),
         )
         return jsonify(walker.state())
 
@@ -372,6 +388,19 @@ _PAGE = r'''<!doctype html>
 <button id="stop-btn" class="stop" type="button" disabled>Stop</button>
 </section>
 
+<section>
+<h2>Per-leg trot stride scale</h2>
+<p>Only applies to the trot gait. Bump a leg up if it's visibly under-swinging (loose belt, weaker servo, binding) or down if it's overshooting. Scaled stride is still preflighted — if a scale pushes a leg out of reach the walker holds the stand pose and shows the plan error.</p>
+<label for="scale-fl">Front-left × <span id="scale-fl-val">1.00</span></label>
+<input id="scale-fl" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+<label for="scale-fr">Front-right × <span id="scale-fr-val">1.00</span></label>
+<input id="scale-fr" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+<label for="scale-bl">Back-left × <span id="scale-bl-val">1.00</span></label>
+<input id="scale-bl" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+<label for="scale-br">Back-right × <span id="scale-br-val">1.00</span></label>
+<input id="scale-br" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+</section>
+
 <script>
 const forwardEl=document.getElementById('forward');
 const turnEl=document.getElementById('turn');
@@ -388,6 +417,7 @@ const releaseBtn=document.getElementById('release-btn');
 const pills=document.getElementById('pills');
 const fpEl=document.getElementById('fp');
 const statusEl=document.getElementById('status');
+const scaleEls={'front-left':'scale-fl','front-right':'scale-fr','back-left':'scale-bl','back-right':'scale-br'};
 let running=false;
 let released=false;
 let heartbeatTimer=null;
@@ -397,14 +427,22 @@ function showControls(){
   turnVal.textContent=Number(turnEl.value).toFixed(2);
   speedVal.textContent=Number(speedEl.value).toFixed(1);
   document.getElementById('lift-val').textContent=liftEl.value;
+  for(const [leg,id] of Object.entries(scaleEls)){
+    document.getElementById(id+'-val').textContent=Number(document.getElementById(id).value).toFixed(2);
+  }
 }
 forwardEl.addEventListener('input',()=>{showControls();pushControl();});
 turnEl.addEventListener('input',()=>{showControls();pushControl();});
 speedEl.addEventListener('input',()=>{showControls();pushControl();});
 liftEl.addEventListener('input',()=>{showControls();pushControl();});
+for(const id of Object.values(scaleEls)){
+  document.getElementById(id).addEventListener('input',()=>{showControls();pushControl();});
+}
 
 function payload(){
-  return {forward_mm:Number(forwardEl.value),turn_rate:Number(turnEl.value),speed:Number(speedEl.value),lift_mm:Number(liftEl.value)};
+  const scale={};
+  for(const [leg,id] of Object.entries(scaleEls))scale[leg]=Number(document.getElementById(id).value);
+  return {forward_mm:Number(forwardEl.value),turn_rate:Number(turnEl.value),speed:Number(speedEl.value),lift_mm:Number(liftEl.value),stride_scale:scale};
 }
 
 async function post(path,body){
@@ -470,7 +508,12 @@ releaseBtn.addEventListener('click',async()=>{
 
 setInterval(async()=>{try{renderState(await get('/state'));}catch(_){}},500);
 (async()=>{
-  try{renderState(await get('/state'));showControls();statusEl.textContent='Ready. Pick forward/turn/speed, hit Start.';}catch(e){statusEl.textContent=e.message;}
+  try{
+    const s=await get('/state');
+    if(s.stride_scale){for(const [leg,id] of Object.entries(scaleEls)){if(s.stride_scale[leg]!=null)document.getElementById(id).value=s.stride_scale[leg];}}
+    renderState(s);showControls();
+    statusEl.textContent='Ready. Pick forward/turn/speed, hit Start.';
+  }catch(e){statusEl.textContent=e.message;}
 })();
 </script>
 </html>'''
