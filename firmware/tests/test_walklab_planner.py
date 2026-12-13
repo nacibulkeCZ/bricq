@@ -107,14 +107,15 @@ def test_three_foot_polygon_shrinks_toward_zero_margin_at_center():
 # ---------- Body-shift solver ----------
 
 def test_find_feasible_body_x_returns_shift_toward_opposite_diagonal(monkeypatch):
-    # Slacken the stability requirement so the search window actually contains
-    # a feasible point for this toy geometry.
+    # Slacken stability + pin CoM to origin so this test exercises geometry
+    # alone (otherwise the configured BODY_COM_XY biases which way the
+    # solver has to shift).
     monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
     monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    monkeypatch.setattr(planner, 'BODY_COM_XY', (0.0, 0.0))
     world_feet = _rectangular_feet()
-    # Lifting back-left: body should shift forward-right to keep CoM over the
-    # FL+FR+BR triangle. In x only (body only translates forward/back in v1),
-    # it should at least shift forward.
+    # Lifting back-left: body should shift forward-right to keep a centered
+    # CoM over the FL+FR+BR triangle. In x only (v1), shift must be positive.
     body_x = planner.find_feasible_body_x('back-left', world_feet, body_dx=0.0)
     assert body_x > 0
 
