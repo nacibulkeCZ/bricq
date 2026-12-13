@@ -1,11 +1,10 @@
 """Stand pose tuning: find a stable whole-body crouch before coordinated motion.
 
-Two sliders (thigh, knee) drive all four legs simultaneously. Left-side legs
-receive a sign flip so the physically mirrored servos agree with the commanded
-body angle. Each slider commit writes the new pose to hardware.CONFIG_PATH —
-the calibration file lives outside the release dir, so it survives `bricq
-update` and is available to the next-launched mode."""
-import json
+Two sliders (thigh, knee) drive all four legs at once. Left-side legs receive a
+sign flip so the mirrored servos agree with the commanded body angle. Each
+slider commit writes the new pose to hardware.CONFIG_PATH — the calibration
+file lives outside the release dir, so it survives `bricq update` and is
+available to the next-launched mode."""
 import math
 import os
 import signal
@@ -55,7 +54,8 @@ def create_app(bus, save=None):
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
                 or not lo <= value <= hi):
-            raise ValueError('%s angle must be between %d and +%d degrees.' % (key, lo, hi))
+            raise ValueError(
+                '%s angle must be between %d and +%d degrees.' % (key, lo, hi))
         return int(round(value))
 
     @app.errorhandler(ValueError)
@@ -122,7 +122,7 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:36px auto;padding:0 20px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:16px;padding:24px;margin:20px 0}h2{margin-top:0}output{display:block;font-size:36px;font-weight:700;margin:18px 0}input[type=range]{width:100%;margin:18px 0;accent-color:#60a5fa}.ends{display:flex;justify-content:space-between;color:#bac8da}button{font:inherit;background:#2563eb;color:white;border:0;border-radius:9px;padding:12px 24px;margin-top:20px;cursor:pointer}button.danger{background:#b91c1c}:disabled{opacity:.5}#status{min-height:1.5em}.hint{font-size:14px}code{background:#0b1220;padding:2px 6px;border-radius:4px}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #34455d;font-size:14px}
 </style>
 <h1>Stand pose</h1>
-<p>Drag sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Each commit saves to the calibration file (outside the release dir) — survives <code>bricq update</code>, no copy-paste needed.</p>
+<p>Drag the sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Each commit saves to the calibration file (outside the release dir) — survives <code>bricq update</code>.</p>
 <p id="status" role="status">Connecting…</p>
 <section>
 <h2>Thigh</h2>
@@ -136,7 +136,7 @@ _PAGE = r'''<!doctype html>
 <output id="knee-value" for="knee-slider">0°</output>
 <input id="knee-slider" aria-label="Knee angle" type="range" min="-90" max="90" step="1" value="0">
 <div class="ends"><span>−90°</span><span>0°</span><span>+90°</span></div>
-<p class="hint">Negative bends the knee forward (tuck). Stand pose wants this negative to lower the body.</p>
+<p class="hint">Positive tucks the knee under the body (lifting the foot). Stand pose wants this positive to crouch.</p>
 </section>
 <section>
 <h2>Servos</h2>
@@ -153,12 +153,8 @@ const releaseBtn=document.getElementById('release-btn');
 let busy=false;
 function fmt(a){return `${a>0?'+':''}${a}°`}
 function show(data){
-  if(document.activeElement!==thighSlider){
-    thighSlider.value=data.pose.thigh;
-  }
-  if(document.activeElement!==kneeSlider){
-    kneeSlider.value=data.pose.knee;
-  }
+  if(document.activeElement!==thighSlider){thighSlider.value=data.pose.thigh;}
+  if(document.activeElement!==kneeSlider){kneeSlider.value=data.pose.knee;}
   thighValue.textContent=fmt(data.pose.thigh);
   kneeValue.textContent=fmt(data.pose.knee);
   const tbody=document.querySelector('#legs tbody');
