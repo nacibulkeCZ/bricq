@@ -31,6 +31,7 @@ from modes import _walklab_transmission as tx
 
 
 DEFAULT_OVERRUN_WARN_SECONDS = 0.05  # one frame at HZ=20
+MAX_OVERRUNS_LOGGED = 200  # keep the last N so a slow Pi can't balloon memory
 
 
 class State(Enum):
@@ -249,6 +250,8 @@ class Runner:
                 actual = self._clock() - start
                 if actual - frame.t > DEFAULT_OVERRUN_WARN_SECONDS:
                     self._run_log.overruns.append((idx, frame.t, actual))
+                    if len(self._run_log.overruns) > MAX_OVERRUNS_LOGGED:
+                        del self._run_log.overruns[:-MAX_OVERRUNS_LOGGED]
                 self._write_frame(frame)
                 self._last_frame = frame
                 self._run_log.frames_written += 1

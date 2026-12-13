@@ -148,10 +148,19 @@ class Plan:
 
 # ---------- Kinematics glue ----------
 
+# REF_TOE, IK_BRANCH, and HIPS are module-level constants, so their IK and the
+# derived rest-pose world coordinates are also constants. Precompute once —
+# otherwise every per-frame `leg_command` call re-runs the same four IKs, which
+# adds up when a `one_cycle` preview builds hundreds of frames.
+_REF_JOINTS = {leg: kin.ik(x, z, branch=IK_BRANCH[leg])
+               for leg, (x, z) in REF_TOE.items()}
+_WORLD_REST_FEET = {leg: (HIPS[leg][0] + REF_TOE[leg][0], HIPS[leg][1])
+                    for leg in HIPS}
+
+
 def reference_joint_angles(leg):
     """IK on REF_TOE[leg] with the pre-selected branch. (h_ref, k_ref) in radians."""
-    x, z = REF_TOE[leg]
-    return kin.ik(x, z, branch=IK_BRANCH[leg])
+    return _REF_JOINTS[leg]
 
 
 def leg_command(leg, toe_x, toe_z):
@@ -328,10 +337,22 @@ def _frames(hz, duration, make_leg_commands):
     return [Frame(t=i * dt, legs=make_leg_commands(i * dt)) for i in range(n + 1)]
 
 
+def _stitch_phases(hz, phases):
+    """Concatenate (duration, make_leg_commands) phases into one time-ordered
+    frame list. Each phase builds frames from 0..duration; the stitcher offsets
+    them so they line up end-to-end."""
+    frames = []
+    offset = 0.0
+    for duration, maker in phases:
+        for f in _frames(hz, duration, maker):
+            frames.append(Frame(t=offset + f.t, legs=f.legs))
+        offset += duration
+    return frames
+
+
 def _world_rest_feet():
     """World positions of the four feet when the robot stands at REF_TOE."""
-    return {leg: (HIPS[leg][0] + REF_TOE[leg][0], HIPS[leg][1])
-            for leg in HIPS}
+    return dict(_WORLD_REST_FEET)
 
 
 def _commands_at(body_dx, world_feet, lifted_leg=None, lifted_z=0.0):
@@ -405,50 +426,55 @@ def body_shift(forward_mm=10.0, seconds=TRANSFER_SECONDS, hz=HZ):
     return Plan('body_shift[%.1fmm]' % forward_mm, hz, _frames(hz, seconds, at))
 
 
+_SWING_SECONDS = LIFT_SECONDS + ADVANCE_SECONDS + LOWER_SECONDS
+
+
+def _swing_profile(t, start_wx, end_wx, lift_mm=LIFT_HEIGHT_MM):
+    """Height + horizontal-position profile for one foot in flight.
+
+    Three phases of total duration _SWING_SECONDS:
+      * 0..LIFT_SECONDS           — lift up to `lift_mm`, foot stays at start_wx
+      * LIFT..+ADVANCE_SECONDS    — hold at `lift_mm`, foot advances to end_wx
+      * ..+LOWER_SECONDS          — lower back to ground, foot stays at end_wx
+    """
+    if t < LIFT_SECONDS:
+        z = _ease(0.0, lift_mm, t / LIFT_SECONDS) if LIFT_SECONDS > 0 else lift_mm
+        wx = start_wx
+    elif t < LIFT_SECONDS + ADVANCE_SECONDS:
+        z = lift_mm
+        wx = _ease(start_wx, end_wx, (t - LIFT_SECONDS) / ADVANCE_SECONDS) if ADVANCE_SECONDS > 0 else end_wx
+    else:
+        tail = (t - LIFT_SECONDS - ADVANCE_SECONDS) / LOWER_SECONDS if LOWER_SECONDS > 0 else 1.0
+        z = _ease(lift_mm, 0.0, tail)
+        wx = end_wx
+    return z, wx
+
+
+def _body_transfer(t, duration, src, dst, world_feet):
+    """Smoothly translate the body from src to dst over `duration` with all
+    four feet planted at `world_feet`."""
+    dx = _ease(src, dst, t / duration) if duration > 0 else dst
+    return _commands_at(body_dx=dx, world_feet=world_feet)
+
+
 def lift_and_replace(leg, lift_mm=LIFT_HEIGHT_MM, hz=HZ):
     """Shift body to recenter CoM, lift one foot, hold, replace at the same
     spot, recenter body. Four-foot stance before and after; three-foot during
     the hold."""
     world_feet = _world_rest_feet()
     body_target = find_feasible_body_x(leg, world_feet, body_dx=0.0)
-    hold = SETTLE_SECONDS
 
-    def transfer_out(t):
-        dx = _ease(0.0, body_target, t / TRANSFER_SECONDS) if TRANSFER_SECONDS > 0 else body_target
-        return _commands_at(body_dx=dx, world_feet=world_feet)
-
-    def lift_up(t):
-        z = _ease(0.0, lift_mm, t / LIFT_SECONDS) if LIFT_SECONDS > 0 else lift_mm
+    def swing(t, start=world_feet[leg][0]):
+        z, _wx = _swing_profile(t, start, start, lift_mm=lift_mm)
         return _commands_at(body_dx=body_target, world_feet=world_feet,
                             lifted_leg=leg, lifted_z=z)
 
-    def hold_up(_t):
-        return _commands_at(body_dx=body_target, world_feet=world_feet,
-                            lifted_leg=leg, lifted_z=lift_mm)
-
-    def lower(t):
-        z = _ease(lift_mm, 0.0, t / LOWER_SECONDS) if LOWER_SECONDS > 0 else 0.0
-        return _commands_at(body_dx=body_target, world_feet=world_feet,
-                            lifted_leg=leg, lifted_z=z)
-
-    def transfer_back(t):
-        dx = _ease(body_target, 0.0, t / TRANSFER_SECONDS) if TRANSFER_SECONDS > 0 else 0.0
-        return _commands_at(body_dx=dx, world_feet=world_feet)
-
-    frames = []
-    offset = 0.0
-    for duration, maker in (
-        (TRANSFER_SECONDS, transfer_out),
-        (LIFT_SECONDS, lift_up),
-        (hold, hold_up),
-        (LOWER_SECONDS, lower),
-        (TRANSFER_SECONDS, transfer_back),
-    ):
-        local = _frames(hz, duration, maker)
-        for f in local:
-            frames.append(Frame(t=offset + f.t, legs=f.legs))
-        offset += duration
-    return Plan('lift_and_replace[%s]' % leg, hz, frames)
+    phases = (
+        (TRANSFER_SECONDS, lambda t: _body_transfer(t, TRANSFER_SECONDS, 0.0, body_target, world_feet)),
+        (_SWING_SECONDS, swing),
+        (TRANSFER_SECONDS, lambda t: _body_transfer(t, TRANSFER_SECONDS, body_target, 0.0, world_feet)),
+    )
+    return Plan('lift_and_replace[%s]' % leg, hz, _stitch_phases(hz, phases))
 
 
 def single_placement(leg, forward_mm=20.0, hz=HZ):
@@ -456,108 +482,60 @@ def single_placement(leg, forward_mm=20.0, hz=HZ):
     lift; foot swings forward while airborne; foot lands and body stays put."""
     world_feet = _world_rest_feet()
     body_target = find_feasible_body_x(leg, world_feet, body_dx=0.0)
+    start_wx = world_feet[leg][0]
+    end_wx = start_wx + forward_mm
 
-    def transfer_out(t):
-        dx = _ease(0.0, body_target, t / TRANSFER_SECONDS) if TRANSFER_SECONDS > 0 else body_target
-        return _commands_at(body_dx=dx, world_feet=world_feet)
-
-    def lift_and_advance(t):
-        p = t / (LIFT_SECONDS + ADVANCE_SECONDS + LOWER_SECONDS) if (LIFT_SECONDS + ADVANCE_SECONDS + LOWER_SECONDS) > 0 else 1.0
-        # Height profile: up over LIFT, flat over ADVANCE, down over LOWER.
-        if t < LIFT_SECONDS:
-            z = _ease(0.0, LIFT_HEIGHT_MM, t / LIFT_SECONDS)
-        elif t < LIFT_SECONDS + ADVANCE_SECONDS:
-            z = LIFT_HEIGHT_MM
-        else:
-            z = _ease(LIFT_HEIGHT_MM, 0.0, (t - LIFT_SECONDS - ADVANCE_SECONDS) / LOWER_SECONDS)
-        # Horizontal: hold at start position during lift, advance during
-        # ADVANCE_SECONDS, hold at end position during lower.
-        start_wx = world_feet[leg][0]
-        end_wx = start_wx + forward_mm
-        if t < LIFT_SECONDS:
-            wx = start_wx
-        elif t < LIFT_SECONDS + ADVANCE_SECONDS:
-            wx = _ease(start_wx, end_wx, (t - LIFT_SECONDS) / ADVANCE_SECONDS)
-        else:
-            wx = end_wx
-        moving_feet = dict(world_feet)
-        moving_feet[leg] = (wx, world_feet[leg][1])
-        return _commands_at(body_dx=body_target, world_feet=moving_feet,
+    def swing(t):
+        z, wx = _swing_profile(t, start_wx, end_wx)
+        moving = dict(world_feet)
+        moving[leg] = (wx, world_feet[leg][1])
+        return _commands_at(body_dx=body_target, world_feet=moving,
                             lifted_leg=leg, lifted_z=z)
 
-    frames = []
-    offset = 0.0
+    settled_feet = {**world_feet, leg: (end_wx, world_feet[leg][1])}
     phases = (
-        (TRANSFER_SECONDS, transfer_out),
-        (LIFT_SECONDS + ADVANCE_SECONDS + LOWER_SECONDS, lift_and_advance),
-        (SETTLE_SECONDS, lambda _t: _commands_at(
-            body_dx=body_target,
-            world_feet={**world_feet, leg: (world_feet[leg][0] + forward_mm, world_feet[leg][1])})),
+        (TRANSFER_SECONDS, lambda t: _body_transfer(t, TRANSFER_SECONDS, 0.0, body_target, world_feet)),
+        (_SWING_SECONDS, swing),
+        (SETTLE_SECONDS, lambda _t: _commands_at(body_dx=body_target, world_feet=settled_feet)),
     )
-    for duration, maker in phases:
-        local = _frames(hz, duration, maker)
-        for f in local:
-            frames.append(Frame(t=offset + f.t, legs=f.legs))
-        offset += duration
-    return Plan('single_placement[%s+%.1fmm]' % (leg, forward_mm), hz, frames)
+    return Plan('single_placement[%s+%.1fmm]' % (leg, forward_mm), hz,
+                _stitch_phases(hz, phases))
 
 
 def one_cycle(forward_mm=20.0, hz=HZ):
     """Advance each foot by forward_mm in CRAWL_ORDER, then translate the
     whole body forward by forward_mm. End relative stance matches the start."""
     world_feet = dict(_world_rest_feet())
-    frames = []
-    offset = 0.0
+    phases = []
     body_dx = 0.0
     for leg in CRAWL_ORDER:
         body_target = find_feasible_body_x(leg, world_feet, body_dx=body_dx)
+        start_wx = world_feet[leg][0]
+        end_wx = start_wx + forward_mm
+        feet_snapshot = dict(world_feet)
 
-        def transfer(t, src=body_dx, dst=body_target, feet=dict(world_feet)):
-            dx = _ease(src, dst, t / TRANSFER_SECONDS) if TRANSFER_SECONDS > 0 else dst
-            return _commands_at(body_dx=dx, world_feet=feet)
+        def transfer(t, src=body_dx, dst=body_target, feet=feet_snapshot):
+            return _body_transfer(t, TRANSFER_SECONDS, src, dst, feet)
 
-        def step(t, swing=leg, feet=dict(world_feet), dst_x=world_feet[leg][0] + forward_mm, hold_dx=body_target):
-            if t < LIFT_SECONDS:
-                z = _ease(0.0, LIFT_HEIGHT_MM, t / LIFT_SECONDS)
-            elif t < LIFT_SECONDS + ADVANCE_SECONDS:
-                z = LIFT_HEIGHT_MM
-            else:
-                z = _ease(LIFT_HEIGHT_MM, 0.0, (t - LIFT_SECONDS - ADVANCE_SECONDS) / LOWER_SECONDS)
-            start_wx = feet[swing][0]
-            if t < LIFT_SECONDS:
-                wx = start_wx
-            elif t < LIFT_SECONDS + ADVANCE_SECONDS:
-                wx = _ease(start_wx, dst_x, (t - LIFT_SECONDS) / ADVANCE_SECONDS)
-            else:
-                wx = dst_x
+        def swing(t, swing_leg=leg, feet=feet_snapshot, s_wx=start_wx, e_wx=end_wx, hold_dx=body_target):
+            z, wx = _swing_profile(t, s_wx, e_wx)
             moving = dict(feet)
-            moving[swing] = (wx, feet[swing][1])
+            moving[swing_leg] = (wx, feet[swing_leg][1])
             return _commands_at(body_dx=hold_dx, world_feet=moving,
-                                lifted_leg=swing, lifted_z=z)
+                                lifted_leg=swing_leg, lifted_z=z)
 
-        for duration, maker in (
-            (TRANSFER_SECONDS, transfer),
-            (LIFT_SECONDS + ADVANCE_SECONDS + LOWER_SECONDS, step),
-        ):
-            local = _frames(hz, duration, maker)
-            for f in local:
-                frames.append(Frame(t=offset + f.t, legs=f.legs))
-            offset += duration
-        world_feet[leg] = (world_feet[leg][0] + forward_mm, world_feet[leg][1])
+        phases.append((TRANSFER_SECONDS, transfer))
+        phases.append((_SWING_SECONDS, swing))
+        world_feet[leg] = (end_wx, world_feet[leg][1])
         body_dx = body_target
 
-    # Final body translation to the new neutral: all four feet at +forward_mm
-    # from original world_x, body should also be +forward_mm so the relative
-    # stance matches the start exactly.
-    def final_shift(t, src=body_dx, dst=forward_mm, feet=dict(world_feet)):
-        dx = _ease(src, dst, t / TRANSFER_SECONDS) if TRANSFER_SECONDS > 0 else dst
-        return _commands_at(body_dx=dx, world_feet=feet)
+    final_feet = dict(world_feet)
 
-    local = _frames(hz, TRANSFER_SECONDS, final_shift)
-    for f in local:
-        frames.append(Frame(t=offset + f.t, legs=f.legs))
+    def final_shift(t, src=body_dx):
+        return _body_transfer(t, TRANSFER_SECONDS, src, forward_mm, final_feet)
 
-    return Plan('one_cycle[+%.1fmm]' % forward_mm, hz, frames)
+    phases.append((TRANSFER_SECONDS, final_shift))
+    return Plan('one_cycle[+%.1fmm]' % forward_mm, hz, _stitch_phases(hz, phases))
 
 
 # ---------- Preflight ----------
