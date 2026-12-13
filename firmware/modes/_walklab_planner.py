@@ -96,11 +96,9 @@ SERVO_FLIP = {
 
 # ---------- CoM / stability ----------
 
-# Estimated body CoM in body frame (mm). Battery + link masses would give a
-# measured number; v1 assumes geometric center with an explicit uncertainty.
-# 5 mm uncertainty is appropriate for a small symmetric build — tighten once
-# you've measured corner loads, loosen if you see a tip.
-BODY_COM_XY = (0.0, 0.0)
+# Estimated body CoM in body frame (mm). Measured by finger-balance test:
+# robot balances with fingers ~15 mm behind body center, so CoM is at x=-15.
+BODY_COM_XY = (-15.0, 0.0)
 COM_UNCERTAINTY_MM = 5.0
 
 # Required clearance from CoM projection to the nearest support-polygon edge.
