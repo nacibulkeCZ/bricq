@@ -114,6 +114,7 @@ MIN_POLYGON_MARGIN_MM = 5.0
 
 HZ = 20                    # frames per second
 LIFT_HEIGHT_MM = 15.0
+LIFT_RANGE_MM = (1.0, 20.0)
 SETTLE_SECONDS = 0.25
 TRANSFER_SECONDS = 0.60    # body shift before a lift
 LIFT_SECONDS = 0.30
@@ -598,7 +599,16 @@ LEFT_LEGS = ('front-left', 'back-left')
 RIGHT_LEGS = ('front-right', 'back-right')
 
 
-def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
+def _validate_lift(lift_mm):
+    lo, hi = LIFT_RANGE_MM
+    if (isinstance(lift_mm, bool) or not isinstance(lift_mm, (int, float))
+            or not math.isfinite(lift_mm) or not lo <= lift_mm <= hi):
+        raise PlanError('lift_mm must be between %g and %g' % (lo, hi))
+    return float(lift_mm)
+
+
+def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
+                 lift_mm=LIFT_HEIGHT_MM):
     """One crawl cycle with per-side strides. Left and right legs advance by
     different distances in world frame; the robot physically rotates between
     cycles (because the feet don't slip), but the planner does NOT track
@@ -610,6 +620,7 @@ def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
 
     Strides may be negative (reverse walking). Zero strides on both sides
     hold the stand pose (no swings, just a null cycle)."""
+    lift_mm = _validate_lift(lift_mm)
     speed = _clamp_speed(speed)
     transfer_s = TRANSFER_SECONDS / speed
     lift_s = LIFT_SECONDS / speed
@@ -633,6 +644,7 @@ def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
 
         def swing(t, swing_leg=leg, feet=feet_snapshot, s_wx=start_wx, e_wx=end_wx, hold_dx=body_target):
             z, wx = _swing_profile(t, s_wx, e_wx,
+                                   lift_mm=lift_mm,
                                    lift_s=lift_s, advance_s=advance_s, lower_s=lower_s)
             moving = dict(feet)
             moving[swing_leg] = (wx, feet[swing_leg][1])
@@ -662,7 +674,8 @@ TROT_PAIRS = (('front-left', 'back-right'), ('front-right', 'back-left'))
 TROT_HALF_SECONDS = 0.50
 
 
-def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
+def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
+               lift_mm=LIFT_HEIGHT_MM):
     """Experimental diagonal-pair trot, starting and ending at reference.
 
     Each half-cycle advances the body by half the requested stride while
@@ -676,6 +689,7 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
     even when speed makes a half-cycle shorter than an integer frame count.
     """
     speed = _clamp_speed(speed)
+    lift_mm = _validate_lift(lift_mm)
     for stride in (stride_left_mm, stride_right_mm):
         if isinstance(stride, bool) or not isinstance(stride, (int, float)) or not math.isfinite(stride):
             raise PlanError('stride must be a finite number')
@@ -692,7 +706,7 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
         for i in range(0 if half == 0 else 1, steps + 1):
             u = i / steps
             progress = quintic(u)
-            lift = LIFT_HEIGHT_MM * quintic(2 * min(u, 1 - u)) if moving else 0.0
+            lift = lift_mm * quintic(2 * min(u, 1 - u)) if moving else 0.0
             legs = {}
             for leg in HIPS:
                 stride = strides[leg]

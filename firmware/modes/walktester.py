@@ -31,6 +31,7 @@ from modes import _walklab_runner as runner  # noqa: E402
 FORWARD_RANGE_MM = (-50.0, 50.0)   # negative = reverse
 TURN_RANGE = (-1.0, 1.0)           # -1 full left, +1 full right
 SPEED_RANGE = planner.SPEED_RANGE  # share walklab's bounds
+DEFAULT_LIFT_MM = 10.0
 
 HEARTBEAT_TIMEOUT_SECONDS = 2.0    # UI auto-pings every 500ms
 
@@ -49,6 +50,7 @@ class Walker:
         self._forward_mm = 0.0
         self._turn_rate = 0.0
         self._speed = 1.0
+        self._lift_mm = DEFAULT_LIFT_MM
         self._gait = 'crawl'
         self._cycles_completed = 0
         self._heartbeat_deadline = 0.0
@@ -73,6 +75,8 @@ class Walker:
                 'forward_mm': self._forward_mm,
                 'turn_rate': self._turn_rate,
                 'speed': self._speed,
+                'lift_mm': self._lift_mm,
+                'lift_range': list(planner.LIFT_RANGE_MM),
                 'gait': self._gait,
                 'cycles_completed': self._cycles_completed,
                 'last_cycle_name': self._last_cycle_name,
@@ -96,7 +100,7 @@ class Walker:
             raise ValueError('%s must be between %g and %g' % (label, lo, hi))
         return float(value)
 
-    def update_inputs(self, forward_mm=None, turn_rate=None, speed=None):
+    def update_inputs(self, forward_mm=None, turn_rate=None, speed=None, lift_mm=None):
         with self._lock:
             if forward_mm is not None:
                 self._forward_mm = self._clamp(forward_mm, 'forward_mm', FORWARD_RANGE_MM)
@@ -104,19 +108,24 @@ class Walker:
                 self._turn_rate = self._clamp(turn_rate, 'turn_rate', TURN_RANGE)
             if speed is not None:
                 self._speed = self._clamp(speed, 'speed', SPEED_RANGE)
+            if lift_mm is not None:
+                self._lift_mm = self._clamp(lift_mm, 'lift_mm', planner.LIFT_RANGE_MM)
 
     # ---- lifecycle ----
 
-    def start(self, forward_mm=0.0, turn_rate=0.0, speed=1.0, gait='crawl'):
+    def start(self, forward_mm=0.0, turn_rate=0.0, speed=1.0, gait='crawl',
+              lift_mm=DEFAULT_LIFT_MM):
         if self._released:
             raise ValueError('walker released; restart required')
         if self.is_running():
             raise ValueError('walker already running')
         if gait not in ('crawl', 'trot'):
             raise ValueError('gait must be crawl or trot')
-        self.update_inputs(forward_mm=forward_mm, turn_rate=turn_rate, speed=speed)
+        self.update_inputs(forward_mm=forward_mm, turn_rate=turn_rate, speed=speed, lift_mm=lift_mm)
         with self._lock:
             self._gait = gait
+            self._last_cycle_name = None
+            self._cycles_completed = 0
             self._stop = Event()
             self._fault = None
             self._last_plan_error = None
@@ -169,6 +178,7 @@ class Walker:
                     fwd = self._forward_mm
                     turn = self._turn_rate
                     spd = self._speed
+                    lift = self._lift_mm
                 stride_left = fwd * (1 - turn)
                 stride_right = fwd * (1 + turn)
                 # Zero-input short-circuit: hold stand pose instead of running
@@ -184,6 +194,7 @@ class Walker:
                         stride_left_mm=stride_left,
                         stride_right_mm=stride_right,
                         speed=spd,
+                        lift_mm=lift,
                     )
                 except planner.PlanError as error:
                     # Infeasible parameters (e.g. servo range or polygon). Hold
@@ -281,6 +292,7 @@ def create_app(bus):
             turn_rate=data.get('turn_rate', 0.0),
             speed=data.get('speed', 1.0),
             gait=data.get('gait', 'crawl'),
+            lift_mm=data.get('lift_mm', DEFAULT_LIFT_MM),
         )
         return jsonify(walker.state())
 
@@ -293,6 +305,7 @@ def create_app(bus):
             forward_mm=data.get('forward_mm'),
             turn_rate=data.get('turn_rate'),
             speed=data.get('speed'),
+            lift_mm=data.get('lift_mm'),
         )
         return jsonify(walker.state())
 
@@ -352,6 +365,9 @@ _PAGE = r'''<!doctype html>
 <input id="turn" type="range" min="-1" max="1" step="0.05" value="0">
 <label for="speed">Speed × <span id="speed-val">1.0</span></label>
 <input id="speed" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
+<label for="lift">Foot lift (mm) <span id="lift-val">10</span></label>
+<input id="lift" type="range" min="1" max="20" step="1" value="10">
+<p>Lower foot lift if a knee reaches its limit. Check that the feet still clear the ground.</p>
 <button id="start-btn" type="button">Start walking</button>
 <button id="stop-btn" class="stop" type="button" disabled>Stop</button>
 </section>
@@ -360,6 +376,7 @@ _PAGE = r'''<!doctype html>
 const forwardEl=document.getElementById('forward');
 const turnEl=document.getElementById('turn');
 const speedEl=document.getElementById('speed');
+const liftEl=document.getElementById('lift');
 const gaitEl=document.getElementById('gait');
 gaitEl.addEventListener('change',()=>{document.getElementById('trot-note').hidden=gaitEl.value!=='trot';});
 const forwardVal=document.getElementById('forward-val');
@@ -379,13 +396,15 @@ function showControls(){
   forwardVal.textContent=forwardEl.value;
   turnVal.textContent=Number(turnEl.value).toFixed(2);
   speedVal.textContent=Number(speedEl.value).toFixed(1);
+  document.getElementById('lift-val').textContent=liftEl.value;
 }
 forwardEl.addEventListener('input',()=>{showControls();pushControl();});
 turnEl.addEventListener('input',()=>{showControls();pushControl();});
 speedEl.addEventListener('input',()=>{showControls();pushControl();});
+liftEl.addEventListener('input',()=>{showControls();pushControl();});
 
 function payload(){
-  return {forward_mm:Number(forwardEl.value),turn_rate:Number(turnEl.value),speed:Number(speedEl.value)};
+  return {forward_mm:Number(forwardEl.value),turn_rate:Number(turnEl.value),speed:Number(speedEl.value),lift_mm:Number(liftEl.value)};
 }
 
 async function post(path,body){

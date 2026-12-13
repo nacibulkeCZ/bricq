@@ -87,6 +87,13 @@ Choose **Crawl** (default) or **Trot (experimental)** while stopped, then
 press Start. Forward stride (-50 to 50 mm per cycle), turn, and speed remain
 adjustable while running; new inputs take effect at the next cycle.
 
+**Foot lift** adjusts toe clearance from 1 to 20 mm (default 10 mm) for both
+gaits. If a knee reaches its calibrated servo limit, reducing lift can make
+the trajectory fit without changing servo-zero trims or the fitted stance.
+Check that feet still clear the ground; passing the planner's limit checks
+does not verify physical clearance. The cycle count and last-cycle label
+reset when you press Start.
+
 Trot alternates front-left/back-right and front-right/back-left. A cycle
 takes 1 second at speed 1, with smooth lift and touchdown and a reference
 pose at both cycle boundaries. Zero stride holds the stand pose. Turning
