@@ -19,14 +19,9 @@ def client(bus):
 def test_state_lists_all_eight_servos_with_leg_and_joint_labels(client):
     body = client.get('/state').get_json()
     labels = {(s['leg'], s['joint']): s['channel'] for s in body['servos']}
-    assert labels[('front-right', 'thigh')] == 0
-    assert labels[('front-right', 'knee')] == 2
-    assert labels[('back-right', 'thigh')] == 4
-    assert labels[('back-right', 'knee')] == 6
-    assert labels[('back-left', 'knee')] == 9
-    assert labels[('back-left', 'thigh')] == 11
-    assert labels[('front-left', 'knee')] == 13
-    assert labels[('front-left', 'thigh')] == 15
+    for leg, channels in hardware.LEGS.items():
+        assert labels[(leg, 'thigh')] == channels['thigh']
+        assert labels[(leg, 'knee')] == channels['knee']
 
 
 def test_state_starts_with_servos_released(client):

@@ -1,10 +1,9 @@
-"""BRICQ walktester: continuous steerable crawl.
+"""BRICQ walktester: continuous steerable crawl or experimental trot.
 
 Walklab is a per-plan preview → arm → run harness for careful stepping.
-Walktester is the opposite — one worker loops `arcing_cycle` plans until
-stopped, with forward/turn/speed inputs adjustable live from the UI. The
-control surface is small on purpose: one Start button, three sliders, one
-Stop, one Release.
+Walktester loops crawl or trot plans until stopped, with forward/turn/speed
+inputs adjustable live from the UI. Select the gait while stopped; crawl is
+the default. Trot is experimental and has no static stability guarantee.
 
 Turning is by differential stride (left legs advance less than right legs,
 or vice versa). The planner does NOT track world-frame body yaw — see
@@ -29,7 +28,7 @@ from modes import _walklab_planner as planner  # noqa: E402
 from modes import _walklab_runner as runner  # noqa: E402
 
 
-FORWARD_RANGE_MM = (-25.0, 25.0)   # negative = reverse
+FORWARD_RANGE_MM = (-50.0, 50.0)   # negative = reverse
 TURN_RANGE = (-1.0, 1.0)           # -1 full left, +1 full right
 SPEED_RANGE = planner.SPEED_RANGE  # share walklab's bounds
 
@@ -50,6 +49,7 @@ class Walker:
         self._forward_mm = 0.0
         self._turn_rate = 0.0
         self._speed = 1.0
+        self._gait = 'crawl'
         self._cycles_completed = 0
         self._heartbeat_deadline = 0.0
         self._last_cycle_name = None
@@ -73,6 +73,7 @@ class Walker:
                 'forward_mm': self._forward_mm,
                 'turn_rate': self._turn_rate,
                 'speed': self._speed,
+                'gait': self._gait,
                 'cycles_completed': self._cycles_completed,
                 'last_cycle_name': self._last_cycle_name,
                 'last_plan_error': self._last_plan_error,
@@ -106,13 +107,16 @@ class Walker:
 
     # ---- lifecycle ----
 
-    def start(self, forward_mm=0.0, turn_rate=0.0, speed=1.0):
+    def start(self, forward_mm=0.0, turn_rate=0.0, speed=1.0, gait='crawl'):
         if self._released:
             raise ValueError('walker released; restart required')
         if self.is_running():
             raise ValueError('walker already running')
+        if gait not in ('crawl', 'trot'):
+            raise ValueError('gait must be crawl or trot')
         self.update_inputs(forward_mm=forward_mm, turn_rate=turn_rate, speed=speed)
         with self._lock:
+            self._gait = gait
             self._stop = Event()
             self._fault = None
             self._last_plan_error = None
@@ -175,7 +179,8 @@ class Walker:
                     stop_event.wait(0.1)
                     continue
                 try:
-                    cycle = planner.arcing_cycle(
+                    build_cycle = planner.trot_cycle if self._gait == 'trot' else planner.arcing_cycle
+                    cycle = build_cycle(
                         stride_left_mm=stride_left,
                         stride_right_mm=stride_right,
                         speed=spd,
@@ -275,12 +280,15 @@ def create_app(bus):
             forward_mm=data.get('forward_mm', 0.0),
             turn_rate=data.get('turn_rate', 0.0),
             speed=data.get('speed', 1.0),
+            gait=data.get('gait', 'crawl'),
         )
         return jsonify(walker.state())
 
     @app.post('/control')
     def _control():
         data = request.get_json(silent=True) or {}
+        if 'gait' in data:
+            raise ValueError('select gait through /start while stopped')
         walker.update_inputs(
             forward_mm=data.get('forward_mm'),
             turn_rate=data.get('turn_rate'),
@@ -323,7 +331,7 @@ _PAGE = r'''<!doctype html>
 :root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:28px auto;padding:0 18px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:14px;padding:20px;margin:16px 0}h2{margin:0 0 12px}label{display:block;margin:14px 0 4px;color:#bac8da;font-size:13px}label span{float:right;color:#edf2fa;font-size:14px;font-variant-numeric:tabular-nums}input[type=range]{width:100%;accent-color:#60a5fa}button{font:inherit;background:#15803d;color:white;border:0;border-radius:8px;padding:14px 28px;margin:16px 10px 0 0;cursor:pointer;font-weight:600}button.stop{background:#b91c1c}button.release{background:#7f1d1d}:disabled{opacity:.5;cursor:not-allowed}#status{min-height:1.5em;color:#fde68a}.pill{display:inline-block;background:#0b1220;border:1px solid #34455d;padding:3px 10px;border-radius:999px;margin:0 6px 0 0;font-size:12px}.pill.ok{color:#86efac;border-color:#15803d}.pill.bad{color:#fca5a5;border-color:#b91c1c}code{background:#0b1220;padding:2px 6px;border-radius:4px;font-size:12px}
 </style>
 <h1>walktester</h1>
-<p>Continuous crawl. Steer live with the sliders. Turn works by differential stride — robot rotates by whatever the physical feet do. World position is NOT tracked. Keep the browser tab in focus; heartbeat auto-pings every 500ms.</p>
+<p>Continuous crawl or diagonal-pair trot. Steer live with the sliders. Turn works by differential stride — robot rotates by whatever the physical feet do. World position is NOT tracked. Keep the browser tab in focus; heartbeat auto-pings every 500ms.</p>
 <p id="status" role="status">Loading…</p>
 
 <section>
@@ -335,8 +343,11 @@ _PAGE = r'''<!doctype html>
 
 <section>
 <h2>Drive</h2>
+<label for="gait">Gait (change while stopped)</label>
+<select id="gait"><option value="crawl">Crawl</option><option value="trot">Trot (experimental)</option></select>
+<p id="trot-note" hidden>Trot lifts diagonal pairs together and needs dynamic balance. Test with the body supported first; start with a small stride. Static stability is not guaranteed.</p>
 <label for="forward">Forward (mm/cycle) <span id="forward-val">0</span></label>
-<input id="forward" type="range" min="-25" max="25" step="1" value="0">
+<input id="forward" type="range" min="-50" max="50" step="1" value="0">
 <label for="turn">Turn (−left / +right) <span id="turn-val">0.00</span></label>
 <input id="turn" type="range" min="-1" max="1" step="0.05" value="0">
 <label for="speed">Speed × <span id="speed-val">1.0</span></label>
@@ -349,6 +360,8 @@ _PAGE = r'''<!doctype html>
 const forwardEl=document.getElementById('forward');
 const turnEl=document.getElementById('turn');
 const speedEl=document.getElementById('speed');
+const gaitEl=document.getElementById('gait');
+gaitEl.addEventListener('change',()=>{document.getElementById('trot-note').hidden=gaitEl.value!=='trot';});
 const forwardVal=document.getElementById('forward-val');
 const turnVal=document.getElementById('turn-val');
 const speedVal=document.getElementById('speed-val');
@@ -408,11 +421,15 @@ function renderState(s){
   startBtn.disabled=running||released;
   stopBtn.disabled=!running;
   releaseBtn.disabled=released;
+  gaitEl.disabled=running||released;
+  if(running)gaitEl.value=s.gait;
+  document.getElementById('trot-note').hidden=gaitEl.value!=='trot';
+  addPill('gait: '+s.gait);
 }
 
 startBtn.addEventListener('click',async()=>{
   try{
-    renderState(await post('/start',payload()));
+    renderState(await post('/start',{...payload(),gait:gaitEl.value}));
     statusEl.textContent='Walking. Adjust sliders live. Hit Stop for a clean four-foot halt.';
     heartbeatTimer=setInterval(()=>{post('/heartbeat',null).catch(()=>{});},500);
   }catch(e){statusEl.textContent='start failed: '+e.message;}

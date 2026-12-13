@@ -117,8 +117,10 @@ def test_run_applies_leg_signs_to_commands(bus, small_plan):
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and r.state()['running']:
         time.sleep(0.02)
-    assert bus.positions[0] == hardware.STAND_POSE['thigh']       # FR unflipped
-    assert bus.positions[15] == -hardware.STAND_POSE['thigh']     # FL flipped
+    fr = hardware.LEGS['front-right']
+    fl = hardware.LEGS['front-left']
+    assert bus.positions[fr['thigh']] == hardware.STAND_POSE['thigh']       # FR unflipped
+    assert bus.positions[fl['thigh']] == -hardware.STAND_POSE['thigh']      # FL flipped
 
 
 def test_release_is_latched_and_blocks_further_writes(bus, small_plan):

@@ -37,8 +37,8 @@ def _slot_id(leg, joint):
 
 def create_app(bus, save=None):
     # Working copies of the wiring map and direction map. Reassignments mutate
-    # these and the hardware module together; /save flushes both to the
-    # persistent calibration file via `save` (default: in-memory only).
+    # these and the hardware module together. Each assignment/sign change
+    # saves both maps atomically via `save` (default: in-memory only for tests).
     legs = {name: dict(hardware.LEGS[name]) for name in hardware.LEG_SIGNS}
     signs = {name: hardware.LEG_SIGNS[name] for name in hardware.LEG_SIGNS}
     active = {_slot_id(name, joint): False
@@ -107,6 +107,14 @@ def create_app(bus, save=None):
                 or not lo <= value <= hi):
             raise ValueError('Channel must be an integer between %d and %d.' % (lo, hi))
         return value
+
+    def persist(candidate_legs, candidate_signs):
+        if save is not None:
+            try:
+                save({name: dict(channels) for name, channels in candidate_legs.items()},
+                     dict(candidate_signs))
+            except OSError as error:
+                raise ValueError('Could not save wiring; change not applied: ' + str(error))
 
     def driver_loop(stop_event):
         start = time.monotonic()
@@ -185,9 +193,12 @@ def create_app(bus, save=None):
         if leg_name not in signs:
             raise ValueError('Unknown leg.')
         sign = data.get('sign')
-        if sign not in (-1, 1):
+        if type(sign) is not int or sign not in (-1, 1):
             raise ValueError('Sign must be -1 or +1.')
         with lock:
+            candidate_signs = dict(signs)
+            candidate_signs[leg_name] = sign
+            persist(legs, candidate_signs)
             signs[leg_name] = sign
             hardware.LEG_SIGNS[leg_name] = sign
             return jsonify(snapshot())
@@ -205,6 +216,7 @@ def create_app(bus, save=None):
         with lock:
             old_channel = legs[leg_name][joint]
             if old_channel == channel:
+                persist(legs, signs)
                 return jsonify(snapshot())
             # If the target channel is already owned by some other slot, swap
             # the two slots' channels instead of rejecting — the whole 8-slot
@@ -218,11 +230,23 @@ def create_app(bus, save=None):
                         break
                 if partner is not None:
                     break
+            candidate_legs = {name: dict(channels) for name, channels in legs.items()}
+            candidate_legs[leg_name][joint] = channel
+            if partner is not None:
+                p_leg, p_joint = partner
+                candidate_legs[p_leg][p_joint] = old_channel
             # Release both wires so a previously-armed servo doesn't keep
             # twitching on a channel we just re-pointed at a different joint.
-            bus.release(old_channel)
+            active[_slot_id(leg_name, joint)] = False
             if partner is not None:
+                active[_slot_id(*partner)] = False
+            try:
+                bus.release(old_channel)
                 bus.release(channel)
+            except OSError as error:
+                raise ValueError('Could not release servos; wiring unchanged: ' + str(error))
+            persist(candidate_legs, signs)
+            if partner is not None:
                 p_leg, p_joint = partner
                 legs[p_leg][p_joint] = old_channel
                 hardware.LEGS[p_leg][p_joint] = old_channel
@@ -280,10 +304,7 @@ def create_app(bus, save=None):
         with lock:
             legs_copy = {name: dict(channels) for name, channels in legs.items()}
             signs_copy = dict(signs)
-        try:
-            save(legs_copy, signs_copy)
-        except OSError as error:
-            raise ValueError('Could not save wiring: ' + str(error))
+            persist(legs_copy, signs_copy)
         return jsonify({
             'ok': True,
             'path': str(hardware.CONFIG_PATH),
@@ -346,8 +367,7 @@ def _format_leg_signs_block(signs):
 
 def _save_wiring(legs, signs):
     """Persistence callback wired in by main(); flushes both dicts to CONFIG_PATH."""
-    hardware.write_legs(legs)
-    hardware.write_leg_signs(signs)
+    hardware.write_wiring(legs, signs)
 
 
 _PAGE = r'''<!doctype html>
@@ -383,8 +403,8 @@ _PAGE = r'''<!doctype html>
 </section>
 <section>
 <h2>Wiring</h2>
-<p class="hint">Reassign a slot's PWM channel if you've rewired. <b>Save</b> writes <code>LEGS</code> and <code>LEG_SIGNS</code> to the calibration file outside the release dir — survives <code>bricq update</code>. The blocks below are still handy to paste into your source git so a fresh Pi picks them up as defaults.</p>
-<button id="save-btn" type="button">Save to hardware.py</button>
+<p class="hint">Channel assignments and leg directions save automatically after every change. They stay in the Pi's calibration file across restarts, pushes, updates, and rollbacks. No source edits or extra Save click needed.</p>
+<button id="save-btn" type="button">Save current wiring again</button>
 <pre id="dict-output">LEGS = {...}
 
 LEG_SIGNS = {...}</pre>
@@ -472,7 +492,7 @@ function show(data){
     btn.textContent=servo.active?'Stop':'Start';
     btn.classList.toggle('on',servo.active);
     const sel=row.querySelector('[data-role="channel"]');
-    if(document.activeElement!==sel&&Number(sel.value)!==servo.channel){
+    if(Number(sel.value)!==servo.channel){
       sel.value=servo.channel;
     }
   }
@@ -502,6 +522,7 @@ async function toggle(slot,want){
 async function flipSign(leg,sign){
   if(busy)return;
   busy=true;
+  document.querySelectorAll('[data-role="channel"],[data-role="sign"]').forEach(el=>el.disabled=true);
   try{
     const response=await fetch('/sign',{
       method:'POST',headers:{'Content-Type':'application/json'},
@@ -510,14 +531,18 @@ async function flipSign(leg,sign){
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Flip failed');
     show(data);
-    status.textContent=`${leg} direction ${sign>0?'+1':'−1'}.`;
+    status.textContent=`${leg} direction ${sign>0?'+1':'−1'} — saved automatically.`;
   }catch(error){
     status.textContent=`Flip failed: ${error.message}`;
-  }finally{busy=false;}
+  }finally{
+    document.querySelectorAll('[data-role="channel"],[data-role="sign"]').forEach(el=>el.disabled=false);
+    busy=false;
+  }
 }
 async function assign(leg,joint,channel){
   if(busy)return;
   busy=true;
+  document.querySelectorAll('[data-role="channel"],[data-role="sign"]').forEach(el=>el.disabled=true);
   try{
     const response=await fetch('/assign',{
       method:'POST',headers:{'Content-Type':'application/json'},
@@ -526,13 +551,16 @@ async function assign(leg,joint,channel){
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Assign failed');
     show(data);
-    status.textContent=`${leg}/${joint} → ch${channel}.`;
+    status.textContent=`${leg}/${joint} → ch${channel} — saved automatically.`;
   }catch(error){
     status.textContent=`Assign failed: ${error.message}`;
     // Refresh to snap the dropdown back to the server-side truth.
     const response=await fetch('/state',{cache:'no-store'});
     if(response.ok)show(await response.json());
-  }finally{busy=false;}
+  }finally{
+    document.querySelectorAll('[data-role="channel"],[data-role="sign"]').forEach(el=>el.disabled=false);
+    busy=false;
+  }
 }
 async function sendParams(){
   paramsSending=true;
@@ -584,6 +612,7 @@ saveBtn.addEventListener('click',()=>post('/save','Save',saveBtn));
   }catch(error){status.textContent=error.message;}
 })();
 setInterval(async()=>{
+  if(busy)return;
   try{
     const response=await fetch('/state',{cache:'no-store'});
     if(response.ok)show(await response.json());

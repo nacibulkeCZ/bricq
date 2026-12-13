@@ -48,6 +48,59 @@ A **mode** is a hardware-driving feature (first one: `legtest`). Only one mode r
 
 Valid leg names: `front-left`, `front-right`, `back-left`, `back-right`. Only legs with channels defined in [firmware/hardware.py](../firmware/hardware.py) `LEGS` are usable; unwired legs error with a clear message.
 
+### Persistent servo channel assignments
+
+In `bricq servotest`, changing a channel assignment or leg direction saves
+automatically to `~/.local/share/bricq/calibration.json`. Selecting an occupied
+channel swaps the two assignments and saves the complete mapping together.
+Saved wiring overrides source defaults after restarts, pushes, updates, and
+rollbacks; other calibration settings are preserved. No manual Save click
+or edit to `hardware.py` is needed. A save failure rejects the change and
+keeps the previous mapping, with an error shown in the UI.
+
+### Stand and level the feet
+
+Run `bricq stand`, then open `http://bricq.local:5000` or
+`http://10.12.194.1:5000`. Place the robot on a flat surface and click
+**Apply saved stand pose**. The two main sliders set the whole-body crouch.
+Under **Level each leg**, use the thigh/knee sliders or **-1° / +1°** buttons
+to adjust one foot at a time until all four touch and share the weight.
+Each joint has a -20° to +20° offset; Reset clears that joint's offset.
+Directions use the same body-frame convention on both sides.
+
+Each committed adjustment is saved automatically in
+`~/.local/share/bricq/calibration.json`, alongside the existing calibration.
+The saved offsets survive updates and are used by stand, walktest, and the
+walklab/walktester planners (including crawl and trot). Servo-zero trims
+remain separate. Combined pose, offset, and servo-trim limits are checked
+before stand moves any servo; out-of-range settings are rejected.
+
+**Release all servos** removes holding torque. Offset adjustments made while
+released are saved without motion. Click **Apply saved stand pose** to resume;
+changing either main pose slider also engages the pose. This is manual
+leveling, with no automatic ground-contact sensing.
+
+### Walktester gaits
+
+Run `bricq walktester` and open port 5000 at the same USB or Wi-Fi address.
+Choose **Crawl** (default) or **Trot (experimental)** while stopped, then
+press Start. Forward stride (-50 to 50 mm per cycle), turn, and speed remain
+adjustable while running; new inputs take effect at the next cycle.
+
+Trot alternates front-left/back-right and front-right/back-left. A cycle
+takes 1 second at speed 1, with smooth lift and touchdown and a reference
+pose at both cycle boundaries. Zero stride holds the stand pose. Turning
+uses different left/right strides, without tracking world position or yaw.
+Both pairs still lift during a turn even when one side's stride is zero.
+
+Trot has two-foot support and requires dynamic balance; the crawl's static
+support-polygon check does not apply. This is an open-loop experimental gait,
+not a balance controller. First test with the body supported and a small
+stride. Kinematic and servo limits are checked before playback; infeasible
+settings show a plan error. Heartbeat timeout, Stop, and latched Release
+remain active. Stop returns to stand on interruption; it does not finish
+the current swing or guarantee a balanced landing.
+
 **Adding a new mode** (future `cameratest`, `walktest`, etc.):
 
 1. Add any new hardware config to `firmware/hardware.py` (pins, calibration constants).

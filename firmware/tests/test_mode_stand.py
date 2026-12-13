@@ -27,8 +27,11 @@ def test_state_lists_all_four_legs_with_signs(client):
     assert by_name['back-right']['sign'] == 1
     assert by_name['front-left']['sign'] == -1
     assert by_name['back-left']['sign'] == -1
-    assert by_name['back-left']['knee_channel'] == 9
-    assert by_name['back-left']['thigh_channel'] == 11
+    # Channel numbers should match hardware.LEGS — this guards against the
+    # Flask snapshot drifting from the canonical channel map.
+    for leg, entry in by_name.items():
+        assert entry['knee_channel'] == hardware.LEGS[leg]['knee']
+        assert entry['thigh_channel'] == hardware.LEGS[leg]['thigh']
 
 
 def test_stand_pose_constant_present_and_in_range(client):
@@ -46,16 +49,10 @@ def test_pose_applies_to_all_eight_servos_with_sign_flip(client, bus):
     response = client.post('/pose', json={'thigh': 10, 'knee': -30})
 
     assert response.status_code == 200
-    # Right side — unflipped
-    assert bus.positions[0] == 10    # front-right thigh
-    assert bus.positions[2] == -30   # front-right knee
-    assert bus.positions[4] == 10    # back-right thigh
-    assert bus.positions[6] == -30   # back-right knee
-    # Left side — flipped
-    assert bus.positions[15] == -10  # front-left thigh
-    assert bus.positions[13] == 30   # front-left knee
-    assert bus.positions[11] == -10  # back-left thigh
-    assert bus.positions[9] == 30    # back-left knee
+    for leg, channels in hardware.LEGS.items():
+        sign = hardware.LEG_SIGNS[leg]
+        assert bus.positions[channels['thigh']] == sign * 10
+        assert bus.positions[channels['knee']] == sign * -30
 
 
 def test_pose_partial_update_preserves_other_axis(client, bus):
@@ -65,9 +62,10 @@ def test_pose_partial_update_preserves_other_axis(client, bus):
     assert response.status_code == 200
     body = response.get_json()
     assert body['pose'] == {'thigh': 10, 'knee': -45}
-    # Right-side back leg confirms both axes applied together on the second call.
-    assert bus.positions[4] == 10
-    assert bus.positions[6] == -45
+    # Both axes apply together on the second call, verified via back-right.
+    br = hardware.LEGS['back-right']
+    assert bus.positions[br['thigh']] == 10
+    assert bus.positions[br['knee']] == -45
 
 
 def test_pose_rejects_angle_above_range(client, bus):

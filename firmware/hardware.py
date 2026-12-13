@@ -10,7 +10,7 @@ returns a `FakeServoBus` — safe to run routes without hardware.
 LEGS and STAND_POSE values below are first-run defaults. If a calibration file
 exists at CONFIG_PATH (outside the release dir, so it survives `bricq update`),
 its contents override these defaults at import time. Writes go through
-`write_stand_pose` / `write_legs`."""
+`write_stand_pose`, `write_leg_offsets`, and the other calibration writers."""
 import json
 import os
 from pathlib import Path
@@ -23,10 +23,10 @@ CONFIG_PATH = Path(os.environ.get(
 
 
 LEGS = {
-    'front-left':  {'knee': 13, 'thigh': 15},
-    'front-right': {'knee': 2,  'thigh': 0},
-    'back-left':   {'knee': 9,  'thigh': 11},
-    'back-right':  {'knee': 6,  'thigh': 4},
+    'front-left':  {'knee': 11, 'thigh': 15},
+    'back-left':   {'knee': 6,  'thigh': 0},
+    'front-right': {'knee': 13, 'thigh': 9},
+    'back-right':  {'knee': 4,  'thigh': 2},
 }
 
 # Left-side servos face the opposite direction from the right, so the same
@@ -47,7 +47,8 @@ STAND_POSE = {'thigh': 27, 'knee': 15}
 # each servo's zero: even with perfect zeros, leg-length and linkage variations
 # mean one chosen STAND_POSE won't land all four feet at the same height.
 # Same sign convention for left and right — operator doesn't mentally flip.
-# Tune live in `bricq holdcal`.
+# Tune and save live in `bricq stand`.
+LEG_OFFSET_RANGE = (-20, 20)
 LEG_OFFSETS = {
     'front-left':  {'thigh': 0, 'knee': 0},
     'front-right': {'thigh': 0, 'knee': 0},
@@ -191,6 +192,32 @@ def _apply_config():
                 continue
             if channel in SERVO_TRIMS and isinstance(trim, int):
                 SERVO_TRIMS[channel] = trim
+    offsets = config.get('leg_offsets')
+    if isinstance(offsets, dict):
+        for leg, joints in offsets.items():
+            if leg in LEG_OFFSETS and isinstance(joints, dict):
+                for joint in ('thigh', 'knee'):
+                    value = joints.get(joint)
+                    if type(value) is int and LEG_OFFSET_RANGE[0] <= value <= LEG_OFFSET_RANGE[1]:
+                        LEG_OFFSETS[leg][joint] = value
+
+
+def write_leg_offsets(offsets):
+    """Persist body-frame leveling offsets, preserving other calibration."""
+    snapshot = {leg: dict(joints) for leg, joints in LEG_OFFSETS.items()}
+    for leg, joints in offsets.items():
+        if leg not in snapshot or not isinstance(joints, dict):
+            raise ValueError('Unknown leg or invalid offsets')
+        for joint, value in joints.items():
+            if (joint not in ('thigh', 'knee') or type(value) is not int
+                    or not LEG_OFFSET_RANGE[0] <= value <= LEG_OFFSET_RANGE[1]):
+                raise ValueError('Invalid leg offset')
+            snapshot[leg][joint] = value
+    config = _load_config()
+    config['leg_offsets'] = snapshot
+    _save_config(config)
+    for leg, joints in snapshot.items():
+        LEG_OFFSETS[leg].update(joints)
 
 
 def write_stand_pose(pose):
@@ -202,6 +229,30 @@ def write_stand_pose(pose):
     _save_config(config)
     STAND_POSE['thigh'] = thigh
     STAND_POSE['knee'] = knee
+
+
+def write_wiring(legs, signs):
+    """Save the complete channel/direction mapping in one atomic replacement."""
+    if set(legs) != set(LEGS) or set(signs) != set(LEG_SIGNS):
+        raise ValueError('Wiring must include every leg')
+    snapshot = {}
+    channels_seen = set()
+    for name, joints in legs.items():
+        if not isinstance(joints, dict) or set(joints) != {'thigh', 'knee'}:
+            raise ValueError('Each leg needs thigh and knee channels')
+        snapshot[name] = dict(joints)
+        for channel in joints.values():
+            if type(channel) is not int or not 0 <= channel <= 15 or channel in channels_seen:
+                raise ValueError('Channels must be unique integers from 0 to 15')
+            channels_seen.add(channel)
+    if any(type(sign) is not int or sign not in (-1, 1) for sign in signs.values()):
+        raise ValueError('Leg signs must be -1 or +1')
+    config = _load_config()
+    config.update(legs=snapshot, leg_signs=dict(signs))
+    _save_config(config)
+    for name, joints in snapshot.items():
+        LEGS[name].update(joints)
+    LEG_SIGNS.update(signs)
 
 
 def write_legs(legs):

@@ -4,7 +4,8 @@ Two sliders (thigh, knee) drive all four legs at once. Left-side legs receive a
 sign flip so the mirrored servos agree with the commanded body angle. Each
 slider commit writes the new pose to hardware.CONFIG_PATH — the calibration
 file lives outside the release dir, so it survives `bricq update` and is
-available to the next-launched mode."""
+available to the next-launched mode. Per-leg leveling offsets are saved
+separately and used by stand and walking planners."""
 import math
 import os
 import signal
@@ -17,9 +18,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware  # noqa: E402
 
 
-def create_app(bus, save=None):
+def create_app(bus, save=None, save_offsets=None):
     legs = {name: hardware.resolve_leg(name) for name in hardware.LEG_SIGNS}
     pose = dict(hardware.STAND_POSE)
+    offsets = {name: dict(hardware.LEG_OFFSETS[name]) for name in legs}
+    engaged = False
     lock = Lock()
 
     app = Flask(__name__)
@@ -33,6 +36,9 @@ def create_app(bus, save=None):
     def snapshot():
         return {
             'pose': dict(pose),
+            'offsets': {name: dict(value) for name, value in offsets.items()},
+            'offset_range': list(hardware.LEG_OFFSET_RANGE),
+            'engaged': engaged,
             'legs': [
                 {'leg': name,
                  'sign': hardware.LEG_SIGNS[name],
@@ -42,11 +48,24 @@ def create_app(bus, save=None):
             ],
         }
 
-    def apply_pose():
+    def commands(candidate_pose, candidate_offsets):
+        result = []
+        lo, hi = hardware.ANGLE_RANGE
         for name, channels in legs.items():
             sign = hardware.LEG_SIGNS[name]
-            bus.set_angle(channels['thigh'], sign * pose['thigh'])
-            bus.set_angle(channels['knee'], sign * pose['knee'])
+            for joint, channel in channels.items():
+                angle = sign * (candidate_pose[joint] + candidate_offsets[name][joint])
+                trimmed = angle + hardware.SERVO_TRIMS.get(channel, 0)
+                if not lo <= angle <= hi or not lo <= trimmed <= hi:
+                    raise ValueError('%s %s: pose + offset + servo trim exceeds servo range.' % (name, joint))
+                result.append((channel, angle))
+        return result
+
+    def apply_pose():
+        nonlocal engaged
+        for channel, angle in commands(pose, offsets):
+            bus.set_angle(channel, angle)
+        engaged = True
 
     def parse_angle(key, value):
         lo, hi = hardware.ANGLE_RANGE
@@ -75,21 +94,51 @@ def create_app(bus, save=None):
         updates = {key: parse_angle(key, data[key])
                    for key in ('thigh', 'knee') if key in data}
         with lock:
-            pose.update(updates)
-            apply_pose()
+            candidate = dict(pose, **updates)
+            commands(candidate, offsets)
             if save is not None:
                 try:
-                    save(pose)
+                    save(candidate)
                 except OSError as error:
                     raise ValueError('Could not save pose: ' + str(error))
+            pose.update(candidate)
+            apply_pose()
+            return jsonify(snapshot())
+
+    @app.post('/offset')
+    def _set_offset():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ValueError('Expected a JSON object.')
+        name, joint, value = data.get('leg'), data.get('joint'), data.get('offset')
+        if not isinstance(name, str) or name not in offsets or joint not in ('thigh', 'knee'):
+            raise ValueError('Unknown leg or joint.')
+        lo, hi = hardware.LEG_OFFSET_RANGE
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not lo <= value <= hi):
+            raise ValueError('Offset must be between %d and %d degrees.' % (lo, hi))
+        with lock:
+            candidate = {leg: dict(entry) for leg, entry in offsets.items()}
+            candidate[name][joint] = int(round(value))
+            commands(pose, candidate)
+            if save_offsets is not None:
+                try:
+                    save_offsets(candidate)
+                except OSError as error:
+                    raise ValueError('Could not save offsets: ' + str(error))
+            offsets.update(candidate)
+            if engaged:
+                apply_pose()
             return jsonify(snapshot())
 
     @app.post('/release')
     def _release():
+        nonlocal engaged
         with lock:
             for channels in legs.values():
                 bus.release(channels['thigh'])
                 bus.release(channels['knee'])
+            engaged = False
             return jsonify(snapshot())
 
     @app.get('/health')
@@ -124,6 +173,7 @@ _PAGE = r'''<!doctype html>
 <h1>Stand pose</h1>
 <p>Drag the sliders to find a stable crouch. Both angles apply to all four legs at once; left-side legs are automatically sign-flipped. Each commit saves to the calibration file (outside the release dir) — survives <code>bricq update</code>.</p>
 <p id="status" role="status">Connecting…</p>
+<button id="engage-btn" type="button">Apply saved stand pose</button>
 <section>
 <h2>Thigh</h2>
 <output id="thigh-value" for="thigh-slider">0°</output>
@@ -139,6 +189,12 @@ _PAGE = r'''<!doctype html>
 <p class="hint">Positive tucks the knee under the body (lifting the foot). Stand pose wants this positive to crouch.</p>
 </section>
 <section>
+<h2>Level each leg</h2>
+<p>Place the robot on a flat surface and apply the stand pose. Adjust one leg at a time in small steps until all feet touch and share the weight. Thigh and knee offsets use the same direction convention on both sides.</p>
+<p class="hint">Each adjustment saves automatically and carries into crawl and trot. Offsets are added to the two whole-body angles above. After Release, adjustments save without moving servos; apply the stand pose to resume.</p>
+<div id="leveling"></div>
+</section>
+<section>
 <h2>Servos</h2>
 <table id="legs"><thead><tr><th>Leg</th><th>Sign</th><th>Thigh ch</th><th>Knee ch</th></tr></thead><tbody></tbody></table>
 <button id="release-btn" class="danger" type="button">Release all servos</button>
@@ -150,9 +206,44 @@ const kneeSlider=document.getElementById('knee-slider');
 const thighValue=document.getElementById('thigh-value');
 const kneeValue=document.getElementById('knee-value');
 const releaseBtn=document.getElementById('release-btn');
+const engageBtn=document.getElementById('engage-btn');
 let busy=false;
+let panelsBuilt=false;
 function fmt(a){return `${a>0?'+':''}${a}°`}
 function show(data){
+  if(!panelsBuilt){
+    const container=document.getElementById('leveling');
+    for(const leg of data.legs){
+      const panel=document.createElement('div');
+      const heading=document.createElement('h3');heading.textContent=leg.leg;panel.appendChild(heading);
+      for(const joint of ['thigh','knee']){
+        const key=leg.leg+'-'+joint;
+        const row=document.createElement('div');
+        row.innerHTML=`<label for="offset-${key}">${joint} offset: <span id="offset-value-${key}"></span></label>
+          <input id="offset-${key}" type="range" min="${data.offset_range[0]}" max="${data.offset_range[1]}" step="1">
+          <button type="button" aria-label="Decrease ${leg.leg} ${joint}">−1°</button>
+          <button type="button" aria-label="Increase ${leg.leg} ${joint}">+1°</button>
+          <button type="button">Reset ${joint}</button>`;
+        const slider=row.querySelector('input');
+        const commit=value=>send({leg:leg.leg,joint,offset:value},'Leveling','/offset');
+        slider.addEventListener('input',()=>{document.getElementById('offset-value-'+key).textContent=fmt(Number(slider.value))+' (preview)';});
+        slider.addEventListener('change',()=>commit(Number(slider.value)));
+        const buttons=row.querySelectorAll('button');
+        buttons[0].onclick=()=>commit(Math.max(data.offset_range[0],Number(slider.value)-1));
+        buttons[1].onclick=()=>commit(Math.min(data.offset_range[1],Number(slider.value)+1));
+        buttons[2].onclick=()=>commit(0);
+        panel.appendChild(row);
+      }
+      container.appendChild(panel);
+    }
+    panelsBuilt=true;
+  }
+  for(const [leg,joints] of Object.entries(data.offsets)){
+    for(const [joint,value] of Object.entries(joints)){
+      document.getElementById('offset-'+leg+'-'+joint).value=value;
+      document.getElementById('offset-value-'+leg+'-'+joint).textContent=fmt(value);
+    }
+  }
   if(document.activeElement!==thighSlider){thighSlider.value=data.pose.thigh;}
   if(document.activeElement!==kneeSlider){kneeSlider.value=data.pose.knee;}
   thighValue.textContent=fmt(data.pose.thigh);
@@ -169,26 +260,30 @@ function preview(){
   thighValue.textContent=`${fmt(Number(thighSlider.value))} (preview)`;
   kneeValue.textContent=`${fmt(Number(kneeSlider.value))} (preview)`;
 }
-async function send(payload,label){
+async function send(payload,label,path='/pose'){
   if(busy)return;
   busy=true;
   thighSlider.disabled=true;kneeSlider.disabled=true;releaseBtn.disabled=true;
+  document.querySelectorAll('#leveling input,#leveling button,#engage-btn').forEach(el=>el.disabled=true);
   try{
-    const response=await fetch('/pose',{
+    const response=await fetch(path,{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)
     });
     const data=await response.json();
     if(!response.ok)throw Error(data.error||'Pose rejected');
     show(data);
-    status.textContent=`Pose applied — thigh ${fmt(data.pose.thigh)}, knee ${fmt(data.pose.knee)}.`;
+    status.textContent=data.engaged?'Saved and applied. All legs holding the fitted pose.':'Offsets saved. Servos remain released.';
   }catch(error){
     status.textContent=`${label} failed: ${error.message}`;
+    try{const response=await fetch('/state',{cache:'no-store'});if(response.ok)show(await response.json());}catch(_){}
   }finally{
     thighSlider.disabled=false;kneeSlider.disabled=false;releaseBtn.disabled=false;busy=false;
+    document.querySelectorAll('#leveling input,#leveling button,#engage-btn').forEach(el=>el.disabled=false);
   }
 }
 thighSlider.addEventListener('input',preview);
+engageBtn.addEventListener('click',()=>send({},'Stand pose'));
 kneeSlider.addEventListener('input',preview);
 thighSlider.addEventListener('change',()=>send({thigh:Number(thighSlider.value)},'Thigh'));
 kneeSlider.addEventListener('change',()=>send({knee:Number(kneeSlider.value)},'Knee'));
@@ -219,7 +314,8 @@ releaseBtn.addEventListener('click',async()=>{
 
 def main():
     bus = hardware.default_bus()
-    app = create_app(bus, save=hardware.write_stand_pose)
+    app = create_app(bus, save=hardware.write_stand_pose,
+                     save_offsets=hardware.write_leg_offsets)
 
     def _cleanup(*_):
         release_all(app)

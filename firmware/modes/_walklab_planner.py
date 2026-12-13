@@ -193,14 +193,23 @@ def leg_command(leg, toe_x, toe_z):
     du, dv = tx.servos_from_joints(dh, dk)
     du *= SERVO_FLIP[leg]['thigh']
     dv *= SERVO_FLIP[leg]['knee']
-    thigh_cmd = int(round(hardware.STAND_POSE['thigh'] + math.degrees(du)))
-    knee_cmd = int(round(hardware.STAND_POSE['knee'] + math.degrees(dv)))
-    lo, hi = hardware.ANGLE_RANGE
+    base = hardware.stand_pose_for(leg)
+    thigh_cmd = int(round(base['thigh'] + math.degrees(du)))
+    knee_cmd = int(round(base['knee'] + math.degrees(dv)))
     for joint, value in (('thigh', thigh_cmd), ('knee', knee_cmd)):
-        if not lo <= value <= hi:
-            raise PlanError(
-                '%s %s command %d° outside ANGLE_RANGE %s' % (leg, joint, value, (lo, hi)))
+        _validate_servo_command(leg, joint, value)
     return LegCommand(thigh_cmd, knee_cmd)
+
+
+def _validate_servo_command(leg, joint, value):
+    """Reject clipping at the bus boundary, including mirroring and trim."""
+    lo, hi = hardware.ANGLE_RANGE
+    channel = hardware.resolve_leg(leg)[joint]
+    trimmed = hardware.LEG_SIGNS[leg] * value + hardware.SERVO_TRIMS.get(channel, 0)
+    if not lo <= value <= hi or not lo <= trimmed <= hi:
+        raise PlanError(
+            '%s %s command %g (signed + trim %g) outside ANGLE_RANGE %s'
+            % (leg, joint, value, trimmed, (lo, hi)))
 
 
 def reference_frame(t=0.0):
@@ -219,8 +228,9 @@ def reconstruct_hip_toe(leg, cmd):
     angles, and FK. The int rounding inside leg_command means the result can
     deviate from the originally requested toe by up to ~1–2 mm; tests use
     tolerant comparisons."""
-    du = math.radians(cmd.thigh_deg - hardware.STAND_POSE['thigh']) / SERVO_FLIP[leg]['thigh']
-    dv = math.radians(cmd.knee_deg - hardware.STAND_POSE['knee']) / SERVO_FLIP[leg]['knee']
+    base = hardware.stand_pose_for(leg)
+    du = math.radians(cmd.thigh_deg - base['thigh']) / SERVO_FLIP[leg]['thigh']
+    dv = math.radians(cmd.knee_deg - base['knee']) / SERVO_FLIP[leg]['knee']
     dh, dk = tx.joints_from_servos(du, dv)
     h_ref, k_ref = reference_joint_angles(leg)
     return kin.fk(h_ref + dh, k_ref + dk)
@@ -648,6 +658,56 @@ def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
         hz, _stitch_phases(hz, phases))
 
 
+TROT_PAIRS = (('front-left', 'back-right'), ('front-right', 'back-left'))
+TROT_HALF_SECONDS = 0.50
+
+
+def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
+    """Experimental diagonal-pair trot, starting and ending at reference.
+
+    Each half-cycle advances the body by half the requested stride while
+    one diagonal swings and the other stays on the ground. Differential
+    strides approximate turning in the body frame; yaw is not tracked.
+    Two-foot support is dynamic: this does NOT claim static stability or
+    use the crawl's three-foot support-polygon solver.
+
+    Quintic horizontal and lift profiles stop at each contact exchange.
+    All endpoints are sampled exactly, with strictly increasing timestamps,
+    even when speed makes a half-cycle shorter than an integer frame count.
+    """
+    speed = _clamp_speed(speed)
+    for stride in (stride_left_mm, stride_right_mm):
+        if isinstance(stride, bool) or not isinstance(stride, (int, float)) or not math.isfinite(stride):
+            raise PlanError('stride must be a finite number')
+    if isinstance(hz, bool) or not isinstance(hz, int) or hz < 1:
+        raise PlanError('hz must be a positive integer')
+    duration = TROT_HALF_SECONDS / speed
+    # At least four intervals preserve lift/landing even at low frame rates.
+    steps = max(4, int(math.ceil(duration * hz)))
+    strides = {leg: stride_left_mm if leg in LEFT_LEGS else stride_right_mm
+               for leg in HIPS}
+    moving = stride_left_mm != 0 or stride_right_mm != 0
+    frames = []
+    for half, swing_pair in enumerate(TROT_PAIRS):
+        for i in range(0 if half == 0 else 1, steps + 1):
+            u = i / steps
+            progress = quintic(u)
+            lift = LIFT_HEIGHT_MM * quintic(2 * min(u, 1 - u)) if moving else 0.0
+            legs = {}
+            for leg in HIPS:
+                stride = strides[leg]
+                # First exchange: A moves 0 -> +stride/2, B 0 -> -stride/2.
+                # Second exchange: both return to 0 with B now in flight.
+                direction = 1 if leg in TROT_PAIRS[0] else -1
+                offset = direction * stride / 2 * (progress if half == 0 else 1 - progress)
+                x, z = REF_TOE[leg]
+                legs[leg] = leg_command(leg, x + offset, z - (lift if leg in swing_pair else 0))
+            frames.append(Frame(t=(half + u) * duration, legs=legs))
+    plan = Plan('trot_cycle[L%+.1f R%+.1f @%.1fx]' % (stride_left_mm, stride_right_mm, speed), hz, frames)
+    preflight(plan)
+    return plan
+
+
 # ---------- Preflight ----------
 
 def preflight(plan):
@@ -655,12 +715,12 @@ def preflight(plan):
     ANGLE_RANGE. Cheap safety net — trajectory builders already raise on IK
     failure, but a servo command that round-tripped to just outside the range
     will be caught here before anything is written to the bus."""
-    lo, hi = hardware.ANGLE_RANGE
     for idx, frame in enumerate(plan.frames):
         for leg, cmd in frame.legs.items():
             for joint, value in (('thigh', cmd.thigh_deg), ('knee', cmd.knee_deg)):
-                if not lo <= value <= hi:
-                    raise PlanError(
-                        'preflight: plan %s frame %d %s %s=%d outside %s'
-                        % (plan.name, idx, leg, joint, value, (lo, hi)))
+                try:
+                    _validate_servo_command(leg, joint, value)
+                except PlanError as error:
+                    raise PlanError('preflight: plan %s frame %d: %s'
+                                    % (plan.name, idx, error)) from error
     return True

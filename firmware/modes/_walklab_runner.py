@@ -60,6 +60,7 @@ def fingerprint():
     an armed plan — the operator must re-preview before re-arming."""
     payload = {
         'stand_pose': dict(hardware.STAND_POSE),
+        'leg_offsets': {k: dict(v) for k, v in hardware.LEG_OFFSETS.items()},
         'leg_signs': dict(hardware.LEG_SIGNS),
         'legs': {k: dict(v) for k, v in hardware.LEGS.items()},
         'servo_trims': dict(hardware.SERVO_TRIMS),

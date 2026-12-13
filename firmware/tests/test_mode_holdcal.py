@@ -44,16 +44,10 @@ def test_engage_applies_stand_pose_to_every_leg(client, bus):
     response = client.post('/engage')
     assert response.status_code == 200
     assert response.get_json()['engaged'] is True
-    # Right side: unflipped stand pose.
-    assert bus.positions[0] == hardware.STAND_POSE['thigh']
-    assert bus.positions[2] == hardware.STAND_POSE['knee']
-    assert bus.positions[4] == hardware.STAND_POSE['thigh']
-    assert bus.positions[6] == hardware.STAND_POSE['knee']
-    # Left side: sign-flipped stand pose.
-    assert bus.positions[15] == -hardware.STAND_POSE['thigh']
-    assert bus.positions[13] == -hardware.STAND_POSE['knee']
-    assert bus.positions[11] == -hardware.STAND_POSE['thigh']
-    assert bus.positions[9] == -hardware.STAND_POSE['knee']
+    for leg, channels in hardware.LEGS.items():
+        sign = hardware.LEG_SIGNS[leg]
+        assert bus.positions[channels['thigh']] == sign * hardware.STAND_POSE['thigh']
+        assert bus.positions[channels['knee']] == sign * hardware.STAND_POSE['knee']
 
 
 def test_offset_updates_hardware_and_responds_with_new_dict(client):
@@ -67,21 +61,23 @@ def test_offset_updates_hardware_and_responds_with_new_dict(client):
 
 
 def test_offset_moves_servo_live_only_when_engaged(client, bus):
+    fr_thigh = hardware.LEGS['front-right']['thigh']
     # Not engaged — offset alone doesn't move the servo.
     client.post('/offset', json={'leg': 'front-right', 'joint': 'thigh', 'offset': 7})
-    assert bus.positions.get(0) is None
+    assert bus.positions.get(fr_thigh) is None
     # Engage, then the next offset takes effect immediately.
     client.post('/engage')
-    assert bus.positions[0] == hardware.STAND_POSE['thigh'] + 7
+    assert bus.positions[fr_thigh] == hardware.STAND_POSE['thigh'] + 7
     client.post('/offset', json={'leg': 'front-right', 'joint': 'thigh', 'offset': -3})
-    assert bus.positions[0] == hardware.STAND_POSE['thigh'] - 3
+    assert bus.positions[fr_thigh] == hardware.STAND_POSE['thigh'] - 3
 
 
 def test_offset_on_left_leg_applies_sign_flip(client, bus):
+    fl_knee = hardware.LEGS['front-left']['knee']
     client.post('/engage')
     client.post('/offset', json={'leg': 'front-left', 'joint': 'knee', 'offset': 4})
-    # front-left knee is channel 13, sign -1. Commanded = -(STAND_POSE.knee + 4).
-    assert bus.positions[13] == -(hardware.STAND_POSE['knee'] + 4)
+    # front-left knee, sign -1. Commanded = -(STAND_POSE.knee + 4).
+    assert bus.positions[fl_knee] == -(hardware.STAND_POSE['knee'] + 4)
 
 
 def test_release_frees_every_channel_and_disengages(client, bus):
