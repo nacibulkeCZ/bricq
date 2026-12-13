@@ -678,15 +678,20 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
                lift_mm=LIFT_HEIGHT_MM):
     """Experimental diagonal-pair trot, starting and ending at reference.
 
-    Each half-cycle advances the body by half the requested stride while
-    one diagonal swings and the other stays on the ground. Differential
-    strides approximate turning in the body frame; yaw is not tracked.
-    Two-foot support is dynamic: this does NOT claim static stability or
-    use the crawl's three-foot support-polygon solver.
+    Each half-cycle swings one diagonal pair forward in a paw arc that peaks
+    `stride` mm ahead of REF and returns to REF. The other pair holds exactly
+    at REF for that half — no hip-frame drift on planted legs. Differential
+    strides approximate turning; a side whose stride is zero doesn't swing
+    (the diagonal becomes a single-leg swing, with its partner still planted).
 
-    Quintic horizontal and lift profiles stop at each contact exchange.
-    All endpoints are sampled exactly, with strictly increasing timestamps,
-    even when speed makes a half-cycle shorter than an integer frame count.
+    This is a motion-visibility pattern, not a walking gait: no body
+    translation is tracked and the planner makes no stability guarantee. The
+    robot only physically advances if foot friction carries it.
+
+    Quintic x and lift arcs share the same profile, so each swing foot moves
+    along a diagonal in (x, z) toward its peak and back. Half-cycle endpoints
+    are sampled exactly even when speed makes a half shorter than an integer
+    frame count.
     """
     speed = _clamp_speed(speed)
     lift_mm = _validate_lift(lift_mm)
@@ -700,22 +705,22 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
     steps = max(4, int(math.ceil(duration * hz)))
     strides = {leg: stride_left_mm if leg in LEFT_LEGS else stride_right_mm
                for leg in HIPS}
-    moving = stride_left_mm != 0 or stride_right_mm != 0
     frames = []
     for half, swing_pair in enumerate(TROT_PAIRS):
         for i in range(0 if half == 0 else 1, steps + 1):
             u = i / steps
-            progress = quintic(u)
-            lift = lift_mm * quintic(2 * min(u, 1 - u)) if moving else 0.0
+            # Peak-and-return arc: 0 at u∈{0,1}, 1 at u=0.5. Quintic applied
+            # twice gives smooth accel/decel at endpoints AND at the peak, so
+            # successive cycles stitch together without a velocity jump.
+            arc = quintic(2 * min(u, 1 - u))
             legs = {}
             for leg in HIPS:
                 stride = strides[leg]
-                # First exchange: A moves 0 -> +stride/2, B 0 -> -stride/2.
-                # Second exchange: both return to 0 with B now in flight.
-                direction = 1 if leg in TROT_PAIRS[0] else -1
-                offset = direction * stride / 2 * (progress if half == 0 else 1 - progress)
                 x, z = REF_TOE[leg]
-                legs[leg] = leg_command(leg, x + offset, z - (lift if leg in swing_pair else 0))
+                if leg in swing_pair and stride != 0:
+                    legs[leg] = leg_command(leg, x + stride * arc, z - lift_mm * arc)
+                else:
+                    legs[leg] = leg_command(leg, x, z)
             frames.append(Frame(t=(half + u) * duration, legs=legs))
     plan = Plan('trot_cycle[L%+.1f R%+.1f @%.1fx]' % (stride_left_mm, stride_right_mm, speed), hz, frames)
     preflight(plan)

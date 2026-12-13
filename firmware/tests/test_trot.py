@@ -20,7 +20,7 @@ def test_trot_loops_without_pose_jump(left, right, speed):
     assert planner.preflight(plan)
 
 
-def test_diagonal_contacts_and_stance_travel(monkeypatch):
+def test_diagonal_contacts_and_paw_arc(monkeypatch):
     # Inspect exact toe targets before servo quantization.
     monkeypatch.setattr(planner, 'leg_command', lambda leg, x, z: (x, z))
     monkeypatch.setattr(planner, 'preflight', lambda plan: True)
@@ -32,16 +32,17 @@ def test_diagonal_contacts_and_stance_travel(monkeypatch):
         airborne = {leg for leg, (_, z) in frame.legs.items()
                     if z < planner.REF_TOE[leg][1] - 1e-8}
         assert airborne == (set(planner.TROT_PAIRS[half]) if 0 < u < 1 else set())
+        arc = planner.quintic(2 * min(u, 1 - u))
         for leg, (x, z) in frame.legs.items():
-            if leg in planner.TROT_PAIRS[half]:
-                continue
             stride = 10 if leg in planner.LEFT_LEGS else 20
-            # Grounded feet remain fixed relative to the modeled side's
-            # forward translation, including during differential steering.
-            body_x = stride / 2 * (half + planner.quintic(u))
-            expected_world = planner.REF_TOE[leg][0] + (stride if half else 0)
-            assert x + body_x == pytest.approx(expected_world)
-            assert z == planner.REF_TOE[leg][1]
+            if leg in planner.TROT_PAIRS[half]:
+                # Swing pair: toe paws forward by `stride * arc` and lifts by
+                # `LIFT_HEIGHT_MM * arc` from REF.
+                assert x == pytest.approx(planner.REF_TOE[leg][0] + stride * arc)
+                assert z == pytest.approx(planner.REF_TOE[leg][1] - planner.LIFT_HEIGHT_MM * arc)
+            else:
+                # Planted pair: stays exactly at REF, no hip-frame drift.
+                assert (x, z) == planner.REF_TOE[leg]
 
 
 def test_zero_stride_never_lifts():
