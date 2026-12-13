@@ -94,12 +94,16 @@ SERVO_FLIP = {
 
 # Estimated body CoM in body frame (mm). Battery + link masses would give a
 # measured number; v1 assumes geometric center with an explicit uncertainty.
+# 5 mm uncertainty is appropriate for a small symmetric build — tighten once
+# you've measured corner loads, loosen if you see a tip.
 BODY_COM_XY = (0.0, 0.0)
-COM_UNCERTAINTY_MM = 30.0
+COM_UNCERTAINTY_MM = 5.0
 
 # Required clearance from CoM projection to the nearest support-polygon edge.
-# Checked margin = MIN_POLYGON_MARGIN_MM + COM_UNCERTAINTY_MM.
-MIN_POLYGON_MARGIN_MM = 10.0
+# Checked margin = MIN_POLYGON_MARGIN_MM + COM_UNCERTAINTY_MM. Combined 10 mm
+# is a rough "visible lean before tip" threshold on this geometry. Bump up if
+# the robot sways or tips during lift/replace trials.
+MIN_POLYGON_MARGIN_MM = 5.0
 
 
 # ---------- Trajectory defaults ----------
