@@ -1,0 +1,464 @@
+"""BRICQ walktester: continuous steerable crawl.
+
+Walklab is a per-plan preview → arm → run harness for careful stepping.
+Walktester is the opposite — one worker loops `arcing_cycle` plans until
+stopped, with forward/turn/speed inputs adjustable live from the UI. The
+control surface is small on purpose: one Start button, three sliders, one
+Stop, one Release.
+
+Turning is by differential stride (left legs advance less than right legs,
+or vice versa). The planner does NOT track world-frame body yaw — see
+`arcing_cycle` docstring. The robot's physical rotation is whatever the feet
+actually do; needs good traction to work.
+
+Shares walklab's kinematics, transmission, and runner building blocks.
+Launch: `bricq walktester`. Always real bus — no fake mode CLI.
+"""
+import math
+import os
+import signal
+import sys
+import time
+from threading import Event, Lock, Thread
+
+from flask import Flask, Response, jsonify, request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import hardware  # noqa: E402
+from modes import _walklab_planner as planner  # noqa: E402
+from modes import _walklab_runner as runner  # noqa: E402
+
+
+FORWARD_RANGE_MM = (-25.0, 25.0)   # negative = reverse
+TURN_RANGE = (-1.0, 1.0)           # -1 full left, +1 full right
+SPEED_RANGE = planner.SPEED_RANGE  # share walklab's bounds
+
+HEARTBEAT_TIMEOUT_SECONDS = 2.0    # UI auto-pings every 500ms
+
+
+class Walker:
+    """Continuous walker with live-adjustable control inputs."""
+
+    def __init__(self, bus, clock=time.monotonic):
+        self._bus = bus
+        self._clock = clock
+        self._lock = Lock()
+        self._thread = None
+        self._stop = None
+        self._released = False
+        self._fault = None
+        self._forward_mm = 0.0
+        self._turn_rate = 0.0
+        self._speed = 1.0
+        self._cycles_completed = 0
+        self._heartbeat_deadline = 0.0
+        self._last_cycle_name = None
+        self._last_plan_error = None
+        self._positions = {}
+        for channels in (hardware.resolve_leg(name) for name in hardware.LEG_SIGNS):
+            self._positions[channels['thigh']] = None
+            self._positions[channels['knee']] = None
+
+    # ---- introspection ----
+
+    def is_running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def state(self):
+        with self._lock:
+            return {
+                'running': self.is_running(),
+                'released': self._released,
+                'fault': self._fault,
+                'forward_mm': self._forward_mm,
+                'turn_rate': self._turn_rate,
+                'speed': self._speed,
+                'cycles_completed': self._cycles_completed,
+                'last_cycle_name': self._last_cycle_name,
+                'last_plan_error': self._last_plan_error,
+                'current_fingerprint': runner.fingerprint(),
+                'forward_range': list(FORWARD_RANGE_MM),
+                'turn_range': list(TURN_RANGE),
+                'speed_range': list(SPEED_RANGE),
+                'positions': dict(self._positions),
+            }
+
+    # ---- control inputs ----
+
+    def _clamp(self, value, label, rng):
+        lo, hi = rng
+        if isinstance(value, bool):
+            raise ValueError('%s must be a number' % label)
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError('%s must be a finite number' % label)
+        if not lo <= value <= hi:
+            raise ValueError('%s must be between %g and %g' % (label, lo, hi))
+        return float(value)
+
+    def update_inputs(self, forward_mm=None, turn_rate=None, speed=None):
+        with self._lock:
+            if forward_mm is not None:
+                self._forward_mm = self._clamp(forward_mm, 'forward_mm', FORWARD_RANGE_MM)
+            if turn_rate is not None:
+                self._turn_rate = self._clamp(turn_rate, 'turn_rate', TURN_RANGE)
+            if speed is not None:
+                self._speed = self._clamp(speed, 'speed', SPEED_RANGE)
+
+    # ---- lifecycle ----
+
+    def start(self, forward_mm=0.0, turn_rate=0.0, speed=1.0):
+        if self._released:
+            raise ValueError('walker released; restart required')
+        if self.is_running():
+            raise ValueError('walker already running')
+        self.update_inputs(forward_mm=forward_mm, turn_rate=turn_rate, speed=speed)
+        with self._lock:
+            self._stop = Event()
+            self._fault = None
+            self._last_plan_error = None
+            self._heartbeat_deadline = self._clock() + HEARTBEAT_TIMEOUT_SECONDS
+            self._thread = Thread(target=self._walker_loop, args=(self._stop,), daemon=True)
+            self._thread.start()
+
+    def heartbeat(self):
+        with self._lock:
+            if not self._released:
+                self._heartbeat_deadline = self._clock() + HEARTBEAT_TIMEOUT_SECONDS
+
+    def stop(self):
+        thread, stop_event = None, None
+        with self._lock:
+            if self.is_running() and self._stop is not None:
+                self._stop.set()
+                stop_event = self._stop
+                thread = self._thread
+        if thread is not None:
+            thread.join(timeout=5.0)
+        with self._lock:
+            # Hold the stand pose when the loop exits — leaves the robot in a
+            # four-foot resting position instead of wherever the last cycle
+            # ended.
+            self._apply_frame(planner.reference_frame())
+
+    def release(self):
+        with self._lock:
+            self._released = True
+            if self._stop is not None:
+                self._stop.set()
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout=2.0)
+        for channels in (hardware.resolve_leg(name) for name in hardware.LEG_SIGNS):
+            self._bus.release(channels['thigh'])
+            self._bus.release(channels['knee'])
+            self._positions[channels['thigh']] = None
+            self._positions[channels['knee']] = None
+
+    # ---- worker ----
+
+    def _walker_loop(self, stop_event):
+        try:
+            while not stop_event.is_set():
+                if self._heartbeat_expired():
+                    break
+                with self._lock:
+                    fwd = self._forward_mm
+                    turn = self._turn_rate
+                    spd = self._speed
+                stride_left = fwd * (1 - turn)
+                stride_right = fwd * (1 + turn)
+                # Zero-input short-circuit: hold stand pose instead of running
+                # a full null cycle. Keeps the loop responsive to Start→idle→
+                # Stop sequences without waiting multi-second null cycles.
+                if abs(stride_left) < 0.5 and abs(stride_right) < 0.5:
+                    self._apply_frame(planner.reference_frame())
+                    stop_event.wait(0.1)
+                    continue
+                try:
+                    cycle = planner.arcing_cycle(
+                        stride_left_mm=stride_left,
+                        stride_right_mm=stride_right,
+                        speed=spd,
+                    )
+                except planner.PlanError as error:
+                    # Infeasible parameters (e.g. servo range or polygon). Hold
+                    # the stand pose for a tick and keep looping — operator can
+                    # adjust sliders to escape.
+                    with self._lock:
+                        self._last_plan_error = str(error)
+                    self._apply_frame(planner.reference_frame())
+                    stop_event.wait(0.1)
+                    continue
+                with self._lock:
+                    self._last_cycle_name = cycle.name
+                    self._last_plan_error = None
+                self._play(cycle, stop_event)
+                with self._lock:
+                    self._cycles_completed += 1
+        except Exception as error:
+            with self._lock:
+                self._fault = '%s: %s' % (type(error).__name__, error)
+        finally:
+            # On loop exit, snap to the stand pose so the robot doesn't end
+            # mid-swing. The explicit stop() path also does this; this handles
+            # heartbeat timeout + fault paths.
+            if not self._released:
+                try:
+                    self._apply_frame(planner.reference_frame())
+                except Exception:
+                    pass
+
+    def _heartbeat_expired(self):
+        if self._clock() > self._heartbeat_deadline:
+            with self._lock:
+                self._fault = 'heartbeat_timeout'
+            return True
+        return False
+
+    def _play(self, plan, stop_event):
+        """Play a plan's frames at its scheduled cadence. Stops between
+        frames if the stop event fires OR the heartbeat expires — always
+        completes the current frame to leave the robot in a defined pose."""
+        start = self._clock()
+        for frame in plan.frames:
+            if stop_event.is_set():
+                return
+            if self._heartbeat_expired():
+                stop_event.set()
+                return
+            target = start + frame.t
+            remaining = target - self._clock()
+            if remaining > 0:
+                stop_event.wait(remaining)
+            if stop_event.is_set():
+                return
+            self._apply_frame(frame)
+
+    def _apply_frame(self, frame):
+        if self._released:
+            return
+        for leg, cmd in frame.legs.items():
+            sign = hardware.LEG_SIGNS[leg]
+            channels = hardware.resolve_leg(leg)
+            thigh = sign * cmd.thigh_deg
+            knee = sign * cmd.knee_deg
+            self._bus.set_angle(channels['thigh'], thigh)
+            self._bus.set_angle(channels['knee'], knee)
+            self._positions[channels['thigh']] = thigh
+            self._positions[channels['knee']] = knee
+
+
+def create_app(bus):
+    walker = Walker(bus)
+
+    app = Flask(__name__)
+    app.config['MAX_CONTENT_LENGTH'] = 2048
+    app.config['WALKTESTER_BUS'] = bus
+    app.config['WALKTESTER_WALKER'] = walker
+
+    @app.errorhandler(ValueError)
+    def _invalid(error):
+        return jsonify(error=str(error)), 400
+
+    @app.get('/health')
+    def _health():
+        return jsonify({'healthy': True, 'armed': True, 'mode': 'walktester'})
+
+    @app.get('/state')
+    def _state():
+        return jsonify(walker.state())
+
+    @app.post('/start')
+    def _start():
+        data = request.get_json(silent=True) or {}
+        walker.start(
+            forward_mm=data.get('forward_mm', 0.0),
+            turn_rate=data.get('turn_rate', 0.0),
+            speed=data.get('speed', 1.0),
+        )
+        return jsonify(walker.state())
+
+    @app.post('/control')
+    def _control():
+        data = request.get_json(silent=True) or {}
+        walker.update_inputs(
+            forward_mm=data.get('forward_mm'),
+            turn_rate=data.get('turn_rate'),
+            speed=data.get('speed'),
+        )
+        return jsonify(walker.state())
+
+    @app.post('/heartbeat')
+    def _heartbeat():
+        walker.heartbeat()
+        return jsonify(walker.state())
+
+    @app.post('/stop')
+    def _stop():
+        walker.stop()
+        return jsonify(walker.state())
+
+    @app.post('/release')
+    def _release():
+        walker.release()
+        return jsonify(walker.state())
+
+    @app.get('/')
+    def _index():
+        return Response(_PAGE, mimetype='text/html')
+
+    return app
+
+
+def release_all(app):
+    app.config['WALKTESTER_WALKER'].release()
+
+
+_PAGE = r'''<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BRICQ walktester</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{font:16px system-ui;background:#101827;color:#edf2fa;max-width:720px;margin:28px auto;padding:0 18px}p{color:#bac8da;line-height:1.5}section{background:#1c293c;border:1px solid #34455d;border-radius:14px;padding:20px;margin:16px 0}h2{margin:0 0 12px}label{display:block;margin:14px 0 4px;color:#bac8da;font-size:13px}label span{float:right;color:#edf2fa;font-size:14px;font-variant-numeric:tabular-nums}input[type=range]{width:100%;accent-color:#60a5fa}button{font:inherit;background:#15803d;color:white;border:0;border-radius:8px;padding:14px 28px;margin:16px 10px 0 0;cursor:pointer;font-weight:600}button.stop{background:#b91c1c}button.release{background:#7f1d1d}:disabled{opacity:.5;cursor:not-allowed}#status{min-height:1.5em;color:#fde68a}.pill{display:inline-block;background:#0b1220;border:1px solid #34455d;padding:3px 10px;border-radius:999px;margin:0 6px 0 0;font-size:12px}.pill.ok{color:#86efac;border-color:#15803d}.pill.bad{color:#fca5a5;border-color:#b91c1c}code{background:#0b1220;padding:2px 6px;border-radius:4px;font-size:12px}
+</style>
+<h1>walktester</h1>
+<p>Continuous crawl. Steer live with the sliders. Turn works by differential stride — robot rotates by whatever the physical feet do. World position is NOT tracked. Keep the browser tab in focus; heartbeat auto-pings every 500ms.</p>
+<p id="status" role="status">Loading…</p>
+
+<section>
+<h2>State</h2>
+<div id="pills"></div>
+<div style="margin-top:10px"><code id="fp">—</code></div>
+<button id="release-btn" class="release" type="button">Release (E-STOP, latched)</button>
+</section>
+
+<section>
+<h2>Drive</h2>
+<label for="forward">Forward (mm/cycle) <span id="forward-val">0</span></label>
+<input id="forward" type="range" min="-25" max="25" step="1" value="0">
+<label for="turn">Turn (−left / +right) <span id="turn-val">0.00</span></label>
+<input id="turn" type="range" min="-1" max="1" step="0.05" value="0">
+<label for="speed">Speed × <span id="speed-val">1.0</span></label>
+<input id="speed" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
+<button id="start-btn" type="button">Start walking</button>
+<button id="stop-btn" class="stop" type="button" disabled>Stop</button>
+</section>
+
+<script>
+const forwardEl=document.getElementById('forward');
+const turnEl=document.getElementById('turn');
+const speedEl=document.getElementById('speed');
+const forwardVal=document.getElementById('forward-val');
+const turnVal=document.getElementById('turn-val');
+const speedVal=document.getElementById('speed-val');
+const startBtn=document.getElementById('start-btn');
+const stopBtn=document.getElementById('stop-btn');
+const releaseBtn=document.getElementById('release-btn');
+const pills=document.getElementById('pills');
+const fpEl=document.getElementById('fp');
+const statusEl=document.getElementById('status');
+let running=false;
+let released=false;
+let heartbeatTimer=null;
+
+function showControls(){
+  forwardVal.textContent=forwardEl.value;
+  turnVal.textContent=Number(turnEl.value).toFixed(2);
+  speedVal.textContent=Number(speedEl.value).toFixed(1);
+}
+forwardEl.addEventListener('input',()=>{showControls();pushControl();});
+turnEl.addEventListener('input',()=>{showControls();pushControl();});
+speedEl.addEventListener('input',()=>{showControls();pushControl();});
+
+function payload(){
+  return {forward_mm:Number(forwardEl.value),turn_rate:Number(turnEl.value),speed:Number(speedEl.value)};
+}
+
+async function post(path,body){
+  const r=await fetch(path,{method:'POST',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):null});
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error||'request failed');
+  return data;
+}
+async function get(path){
+  const r=await fetch(path,{cache:'no-store'});
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error||'request failed');
+  return data;
+}
+
+async function pushControl(){
+  if(!running)return;
+  try{renderState(await post('/control',payload()));}catch(e){statusEl.textContent='control failed: '+e.message;}
+}
+
+function renderState(s){
+  running=!!s.running;
+  released=!!s.released;
+  const addPill=(text,cls)=>{const p=document.createElement('span');p.className='pill'+(cls?' '+cls:'');p.textContent=text;pills.appendChild(p);};
+  pills.innerHTML='';
+  addPill(running?'walking':'stopped',running?'ok':'');
+  if(released)addPill('released','bad');
+  if(s.fault)addPill('fault: '+s.fault,'bad');
+  addPill('cycles: '+s.cycles_completed);
+  if(s.last_cycle_name)addPill(s.last_cycle_name);
+  if(s.last_plan_error)addPill('plan error: '+s.last_plan_error,'bad');
+  fpEl.textContent='fingerprint '+(s.current_fingerprint||'—');
+  startBtn.disabled=running||released;
+  stopBtn.disabled=!running;
+  releaseBtn.disabled=released;
+}
+
+startBtn.addEventListener('click',async()=>{
+  try{
+    renderState(await post('/start',payload()));
+    statusEl.textContent='Walking. Adjust sliders live. Hit Stop for a clean four-foot halt.';
+    heartbeatTimer=setInterval(()=>{post('/heartbeat',null).catch(()=>{});},500);
+  }catch(e){statusEl.textContent='start failed: '+e.message;}
+});
+stopBtn.addEventListener('click',async()=>{
+  try{
+    renderState(await post('/stop',null));
+    statusEl.textContent='Stopped on the next frame. Robot holds stand pose.';
+    if(heartbeatTimer){clearInterval(heartbeatTimer);heartbeatTimer=null;}
+  }catch(e){statusEl.textContent='stop failed: '+e.message;}
+});
+releaseBtn.addEventListener('click',async()=>{
+  try{
+    renderState(await post('/release',null));
+    statusEl.textContent='Released. Restart walktester to re-enable writes.';
+    if(heartbeatTimer){clearInterval(heartbeatTimer);heartbeatTimer=null;}
+  }catch(e){statusEl.textContent='release failed: '+e.message;}
+});
+
+setInterval(async()=>{try{renderState(await get('/state'));}catch(_){}},500);
+(async()=>{
+  try{renderState(await get('/state'));showControls();statusEl.textContent='Ready. Pick forward/turn/speed, hit Start.';}catch(e){statusEl.textContent=e.message;}
+})();
+</script>
+</html>'''
+
+
+def main():
+    bus = hardware.default_bus()
+    app = create_app(bus)
+
+    def _cleanup(*_):
+        release_all(app)
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _cleanup)
+    signal.signal(signal.SIGTERM, _cleanup)
+
+    print('walktester running — open:', flush=True)
+    print('  USB   http://10.12.194.1:5000', flush=True)
+    print('  Wi-Fi http://bricq.local:5000', flush=True)
+    try:
+        app.run(host='0.0.0.0', port=5000, threaded=True, debug=False)
+    finally:
+        release_all(app)
+
+
+if __name__ == '__main__':
+    main()

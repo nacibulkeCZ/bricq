@@ -278,3 +278,69 @@ def test_crawl_order_is_back_left_front_left_back_right_front_right():
     # The brief §4 default: rear-left → front-left → rear-right → front-right.
     assert planner.CRAWL_ORDER == (
         'back-left', 'front-left', 'back-right', 'front-right')
+
+
+# ---------- arcing_cycle ----------
+
+def test_arcing_cycle_equal_strides_matches_one_cycle_shape(monkeypatch):
+    # With equal strides, arcing_cycle should produce the same body
+    # translation and end at the same relative stance as one_cycle.
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    plan = planner.arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0)
+    final = plan.frames[-1]
+    for leg, cmd in final.legs.items():
+        x, z = planner.reconstruct_hip_toe(leg, cmd)
+        ref_x, ref_z = planner.REF_TOE[leg]
+        # End relative stance within round-trip noise (2mm, 0.5mm).
+        assert x == pytest.approx(ref_x, abs=2.0), 'leg %s x drift' % leg
+        assert z == pytest.approx(ref_z, abs=0.5), 'leg %s z drift' % leg
+
+
+def test_arcing_cycle_asymmetric_strides_leaves_sides_in_different_positions(monkeypatch):
+    # With left stride > right stride, after the cycle the left-side feet
+    # should end FURTHER forward in hip frame than they'd be under symmetric
+    # strides — because the body only translated by the average.
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    plan = planner.arcing_cycle(stride_left_mm=20.0, stride_right_mm=10.0)
+    final = plan.frames[-1]
+    # Left legs advanced 20, body translated (20+10)/2 = 15 → net left feet
+    # +5 mm forward in hip frame vs rest.
+    # Right legs advanced 10, body +15 → net right feet -5 mm back.
+    left_x, _ = planner.reconstruct_hip_toe('front-left', final.legs['front-left'])
+    right_x, _ = planner.reconstruct_hip_toe('front-right', final.legs['front-right'])
+    ref_left_x = planner.REF_TOE['front-left'][0]
+    ref_right_x = planner.REF_TOE['front-right'][0]
+    assert left_x > ref_left_x  # left foot further forward than rest
+    assert right_x < ref_right_x  # right foot further back than rest
+
+
+def test_arcing_cycle_accepts_negative_strides_for_reverse(monkeypatch):
+    # Both strides negative = reverse walk. End state should be a valid plan.
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    plan = planner.arcing_cycle(stride_left_mm=-10.0, stride_right_mm=-10.0)
+    assert len(plan.frames) > 0
+    # All commands within range (planner would've raised otherwise).
+    planner.preflight(plan)
+
+
+def test_arcing_cycle_zero_strides_holds_stand_pose(monkeypatch):
+    # Both strides zero = no motion. Every frame should be the stand-pose
+    # command since the swing distances are zero.
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    plan = planner.arcing_cycle(stride_left_mm=0.0, stride_right_mm=0.0)
+    final = plan.frames[-1]
+    ref = planner.reference_frame()
+    for leg, cmd in final.legs.items():
+        assert cmd == ref.legs[leg], 'leg %s differs from reference' % leg
+
+
+def test_arcing_cycle_speed_parameter_affects_duration(monkeypatch):
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    slow = planner.arcing_cycle(stride_left_mm=10.0, stride_right_mm=10.0, speed=1.0)
+    fast = planner.arcing_cycle(stride_left_mm=10.0, stride_right_mm=10.0, speed=2.0)
+    assert fast.frames[-1].t < slow.frames[-1].t

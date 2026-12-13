@@ -1,14 +1,10 @@
 """BRICQ walklab: slow, repeatable, straight-crawl test service.
 
-Launch
-------
-    bricq walklab          # default: fake bus, no hardware writes ever
-    bricq walklab real     # explicit opt-in: real servo bus
-
-The opt-in is the only way to touch hardware. Preview + arm + run are all
-gated behind an explicit sequence even in real mode: a preview binds a plan
-to a fingerprint, arming requires the matching plan_id with an unchanged
-fingerprint, and run launches the single worker thread.
+Launch: `bricq walklab`. Always uses the real servo bus — use the FakeServoBus
+directly in tests, not via the CLI. Preview → arm → run is the required
+sequence to move the servos: a preview binds a plan to a fingerprint, arming
+requires the matching plan_id with an unchanged fingerprint, and run launches
+the single worker thread.
 
 The brief (BRICQ-walklab.md) drives this module; see _walklab_planner for
 trajectory details and _walklab_runner for the state machine.
@@ -447,22 +443,8 @@ setInterval(async()=>{
 </html>'''
 
 
-def main(mode_arg=None):
-    """Entry point. `mode_arg` comes from `bricq walklab <arg>`:
-       - None  → fake bus (default, zero hardware interaction)
-       - 'real' → real servo bus (opt-in; still requires per-run arming)
-    """
-    if mode_arg in (None, 'fake'):
-        bus = hardware.FakeServoBus()
-        banner = 'FAKE bus — no hardware writes'
-    elif mode_arg == 'real':
-        bus = hardware.default_bus()
-        banner = 'REAL bus — arming will drive the servos'
-    else:
-        print('walklab: unknown mode %r (use "real" or omit)' % mode_arg,
-              file=sys.stderr)
-        sys.exit(2)
-
+def main():
+    bus = hardware.default_bus()
     app = create_app(bus)
 
     def _cleanup(*_):
@@ -472,7 +454,7 @@ def main(mode_arg=None):
     signal.signal(signal.SIGINT, _cleanup)
     signal.signal(signal.SIGTERM, _cleanup)
 
-    print('walklab running (%s) — open:' % banner, flush=True)
+    print('walklab running — open:', flush=True)
     print('  USB   http://10.12.194.1:5000', flush=True)
     print('  Wi-Fi http://bricq.local:5000', flush=True)
     try:
@@ -482,5 +464,4 @@ def main(mode_arg=None):
 
 
 if __name__ == '__main__':
-    arg = sys.argv[1] if len(sys.argv) > 1 else None
-    main(arg)
+    main()

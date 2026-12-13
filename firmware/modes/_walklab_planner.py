@@ -583,6 +583,71 @@ def one_cycle(forward_mm=20.0, hz=HZ, speed=1.0):
     return Plan('one_cycle[+%.1fmm @%.1fx]' % (forward_mm, speed), hz, _stitch_phases(hz, phases))
 
 
+# Left vs right side mapping — differential strides turn the robot.
+LEFT_LEGS = ('front-left', 'back-left')
+RIGHT_LEGS = ('front-right', 'back-right')
+
+
+def arcing_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ):
+    """One crawl cycle with per-side strides. Left and right legs advance by
+    different distances in world frame; the robot physically rotates between
+    cycles (because the feet don't slip), but the planner does NOT track
+    world-frame rotation — each cycle's final feet positions are computed in
+    the current body frame as if the body just translated by the average
+    stride. For continuous turning, call this repeatedly; the cumulative
+    drift from reality grows over cycles and the planner's internal "where
+    the feet are in world x" becomes approximate.
+
+    Strides may be negative (reverse walking). Zero strides on both sides
+    hold the stand pose (no swings, just a null cycle)."""
+    speed = _clamp_speed(speed)
+    transfer_s = TRANSFER_SECONDS / speed
+    lift_s = LIFT_SECONDS / speed
+    advance_s = ADVANCE_SECONDS / speed
+    lower_s = LOWER_SECONDS / speed
+    swing_s = lift_s + advance_s + lower_s
+    world_feet = dict(_world_rest_feet())
+    phases = []
+    body_dx = 0.0
+    strides = {leg: stride_left_mm for leg in LEFT_LEGS}
+    strides.update({leg: stride_right_mm for leg in RIGHT_LEGS})
+
+    for leg in CRAWL_ORDER:
+        body_target = find_feasible_body_x(leg, world_feet, body_dx=body_dx)
+        start_wx = world_feet[leg][0]
+        end_wx = start_wx + strides[leg]
+        feet_snapshot = dict(world_feet)
+
+        def transfer(t, src=body_dx, dst=body_target, feet=feet_snapshot, dur=transfer_s):
+            return _body_transfer(t, dur, src, dst, feet)
+
+        def swing(t, swing_leg=leg, feet=feet_snapshot, s_wx=start_wx, e_wx=end_wx, hold_dx=body_target):
+            z, wx = _swing_profile(t, s_wx, e_wx,
+                                   lift_s=lift_s, advance_s=advance_s, lower_s=lower_s)
+            moving = dict(feet)
+            moving[swing_leg] = (wx, feet[swing_leg][1])
+            return _commands_at(body_dx=hold_dx, world_feet=moving,
+                                lifted_leg=swing_leg, lifted_z=z)
+
+        phases.append((transfer_s, transfer))
+        phases.append((swing_s, swing))
+        world_feet[leg] = (end_wx, world_feet[leg][1])
+        body_dx = body_target
+
+    # Average stride dictates the body's final X translation. Approximate —
+    # see docstring. The robot's actual rotation is whatever friction allows.
+    final_body_dx = (stride_left_mm + stride_right_mm) / 2.0
+    final_feet = dict(world_feet)
+
+    def final_shift(t, src=body_dx, dst=final_body_dx, dur=transfer_s):
+        return _body_transfer(t, dur, src, dst, final_feet)
+
+    phases.append((transfer_s, final_shift))
+    return Plan(
+        'arcing_cycle[L%+.1f R%+.1f @%.1fx]' % (stride_left_mm, stride_right_mm, speed),
+        hz, _stitch_phases(hz, phases))
+
+
 # ---------- Preflight ----------
 
 def preflight(plan):
