@@ -24,7 +24,9 @@ on top of the baked STAND_POSE command.
 BELT_RATIO = 35 / 45
 
 # +1 = driver and knee rotate the same direction. -1 = belt reversed.
-BELT_SIGN = +1
+# Hardware bring-up: unloaded_line backward sweep lifted the foot, indicating
+# the knee moved opposite the IK's desired extension. Flipped to -1.
+BELT_SIGN = -1
 
 
 def _signed_ratio(ratio):

@@ -237,8 +237,10 @@ def test_one_cycle_order_matches_crawl_schedule(monkeypatch):
 
 
 def test_one_cycle_never_lifts_two_feet_at_once(monkeypatch):
-    # At every frame, at most one leg may have its toe above the standing
-    # height (smaller z in down-positive convention).
+    # At every frame, at most one leg may have its toe meaningfully above the
+    # standing height. The threshold is 5 mm (lift is 15 mm) to tolerate
+    # round-trip integer-rounding noise on planted legs during large body
+    # shifts, which can push reconstructed z 1–2 mm off the exact REF_TOE.
     monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
     monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
     plan = planner.one_cycle(forward_mm=15.0)
@@ -246,7 +248,7 @@ def test_one_cycle_never_lifts_two_feet_at_once(monkeypatch):
         airborne = 0
         for leg, cmd in frame.legs.items():
             z = planner.reconstruct_hip_toe(leg, cmd)[1]
-            if z < planner.REF_TOE[leg][1] - 1.0:
+            if z < planner.REF_TOE[leg][1] - 5.0:
                 airborne += 1
         assert airborne <= 1, 'frame t=%.2f has %d legs airborne' % (frame.t, airborne)
 
