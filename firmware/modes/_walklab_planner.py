@@ -358,18 +358,25 @@ def reference_hold(seconds=1.0, hz=HZ):
 def unloaded_line(leg, length_mm=20.0, seconds=1.5, hz=HZ):
     """Drive one toe along a horizontal (x-direction) line of ±length_mm/2
     about REF_TOE, with the body supported externally (no stability check).
-    Other legs stay at REF_TOE."""
+
+    Sweep path: REF → +half → REF → −half → REF. Starts and ends at the
+    reference toe so the leg returns to the stand pose, and every endpoint
+    aligns with the baked crouch (no step discontinuity at t=0). Other legs
+    stay at REF_TOE throughout."""
     world_feet = _world_rest_feet()
     half = length_mm / 2.0
-    start_x = REF_TOE[leg][0] - half
-    end_x = REF_TOE[leg][0] + half
+    ref_x = REF_TOE[leg][0]
+    quarter = seconds / 4.0 if seconds > 0 else 1.0
 
     def at(t):
-        progress = t / seconds if seconds > 0 else 1.0
-        if progress < 0.5:
-            toe_x = _ease(start_x, end_x, progress * 2)
+        if t < quarter:
+            toe_x = _ease(ref_x, ref_x + half, t / quarter)
+        elif t < 2 * quarter:
+            toe_x = _ease(ref_x + half, ref_x, (t - quarter) / quarter)
+        elif t < 3 * quarter:
+            toe_x = _ease(ref_x, ref_x - half, (t - 2 * quarter) / quarter)
         else:
-            toe_x = _ease(end_x, start_x, (progress - 0.5) * 2)
+            toe_x = _ease(ref_x - half, ref_x, (t - 3 * quarter) / quarter)
         legs = {}
         for other in HIPS:
             if other == leg:

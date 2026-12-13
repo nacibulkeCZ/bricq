@@ -178,6 +178,18 @@ def test_unloaded_line_moves_only_the_targeted_leg(monkeypatch):
             assert frame.legs[leg] == ref.legs[leg], 'leg %s drifted' % leg
 
 
+def test_unloaded_line_starts_and_ends_at_reference_toe(monkeypatch):
+    # First and last frames must put the swept leg at REF_TOE — no step from
+    # stand pose at t=0, no residual offset when the plan completes.
+    monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
+    monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
+    plan = planner.unloaded_line('front-left', length_mm=40.0, seconds=0.8)
+    ref = planner.reference_frame()
+    for name, frame in (('first', plan.frames[0]), ('last', plan.frames[-1])):
+        assert frame.legs['front-left'] == ref.legs['front-left'], (
+            '%s frame of unloaded_line is not at reference' % name)
+
+
 def test_lift_and_replace_swing_foot_z_rises_then_returns(monkeypatch):
     monkeypatch.setattr(planner, 'MIN_POLYGON_MARGIN_MM', 1.0)
     monkeypatch.setattr(planner, 'COM_UNCERTAINTY_MM', 0.0)
