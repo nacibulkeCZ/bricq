@@ -32,9 +32,9 @@ _PLAN_FACTORIES = {
     'reference_hold':   (planner.reference_hold,   ('seconds',)),
     'unloaded_line':    (planner.unloaded_line,    ('leg', 'length_mm', 'seconds')),
     'body_shift':       (planner.body_shift,       ('forward_mm', 'seconds')),
-    'lift_and_replace': (planner.lift_and_replace, ('leg', 'lift_mm')),
-    'single_placement': (planner.single_placement, ('leg', 'forward_mm')),
-    'one_cycle':        (planner.one_cycle,        ('forward_mm',)),
+    'lift_and_replace': (planner.lift_and_replace, ('leg', 'lift_mm', 'speed')),
+    'single_placement': (planner.single_placement, ('leg', 'forward_mm', 'speed')),
+    'one_cycle':        (planner.one_cycle,        ('forward_mm', 'speed')),
 }
 
 
@@ -266,9 +266,9 @@ const PARAM_SCHEMAS={
   reference_hold:[{k:'seconds',label:'Seconds',default:1.0,step:0.1}],
   unloaded_line:[{k:'leg',label:'Leg',default:'front-left',kind:'leg'},{k:'length_mm',label:'Length (mm)',default:20,step:1},{k:'seconds',label:'Seconds',default:1.5,step:0.1}],
   body_shift:[{k:'forward_mm',label:'Forward (mm)',default:10,step:1},{k:'seconds',label:'Seconds',default:0.6,step:0.1}],
-  lift_and_replace:[{k:'leg',label:'Leg',default:'front-left',kind:'leg'},{k:'lift_mm',label:'Lift height (mm)',default:15,step:1}],
-  single_placement:[{k:'leg',label:'Leg',default:'front-left',kind:'leg'},{k:'forward_mm',label:'Advance (mm)',default:20,step:1}],
-  one_cycle:[{k:'forward_mm',label:'Stride (mm)',default:20,step:1}],
+  lift_and_replace:[{k:'leg',label:'Leg',default:'front-left',kind:'leg'},{k:'lift_mm',label:'Lift height (mm)',default:15,step:1},{k:'speed',label:'Speed ×',default:1.0,step:0.1,min:0.5,max:3.0,kind:'slider'}],
+  single_placement:[{k:'leg',label:'Leg',default:'front-left',kind:'leg'},{k:'forward_mm',label:'Advance (mm)',default:20,step:1},{k:'speed',label:'Speed ×',default:1.0,step:0.1,min:0.5,max:3.0,kind:'slider'}],
+  one_cycle:[{k:'forward_mm',label:'Stride (mm)',default:15,step:1},{k:'speed',label:'Speed ×',default:1.0,step:0.1,min:0.5,max:3.0,kind:'slider'}],
 };
 const planSelect=document.getElementById('plan-select');
 const paramsEl=document.getElementById('params');
@@ -303,6 +303,12 @@ function renderParams(){
         if(leg===field.default)opt.selected=true;
         inp.appendChild(opt);
       }
+    }else if(field.kind==='slider'){
+      inp=document.createElement('input');
+      inp.type='range';inp.min=field.min;inp.max=field.max;inp.step=field.step;inp.value=field.default;
+      const readout=document.createElement('span');readout.style.marginLeft='10px';readout.textContent=Number(field.default).toFixed(1);
+      lbl.appendChild(readout);
+      inp.addEventListener('input',()=>{readout.textContent=Number(inp.value).toFixed(1);});
     }else{
       inp=document.createElement('input');
       inp.type='number';inp.step=field.step;inp.value=field.default;
