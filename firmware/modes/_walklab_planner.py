@@ -79,13 +79,14 @@ IK_BRANCH = {
     'back-right':  kin.BRANCH_KNEE_FORWARD,
 }
 
-# Per-leg per-joint mounting flip. Default +1; flip at bring-up if a specific
-# leg's joint moves opposite the planner's expectation.
+# Per-leg per-joint mounting flip. Hardware bring-up: all four thighs moved
+# opposite the planner's forward-positive convention, so every thigh entry is
+# -1. Knees still default +1 until unloaded_line shows otherwise per leg.
 SERVO_FLIP = {
-    'front-left':  {'thigh': +1, 'knee': +1},
-    'front-right': {'thigh': +1, 'knee': +1},
-    'back-left':   {'thigh': +1, 'knee': +1},
-    'back-right':  {'thigh': +1, 'knee': +1},
+    'front-left':  {'thigh': -1, 'knee': +1},
+    'front-right': {'thigh': -1, 'knee': +1},
+    'back-left':   {'thigh': -1, 'knee': +1},
+    'back-right':  {'thigh': -1, 'knee': +1},
 }
 
 
