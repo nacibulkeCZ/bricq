@@ -93,6 +93,21 @@ SERVO_FLIP = {
     'back-right':  {'thigh': -1, 'knee': +1},
 }
 
+# Per-leg trot stride multiplier. Scales each leg's commanded swing distance
+# so a leg that visibly under-swings (loose belt, weaker servo, binding) can
+# be boosted to match its peers. Also useful for the back legs in general:
+# because their REF toe sits forward of the hip, a given toe displacement is
+# achieved with roughly half the thigh angle of a front leg, so backs look
+# visually smaller even when commanded identically. Scaled stride still goes
+# through IK and preflight — infeasible scales cause the plan to be rejected
+# and the walker holds the stand pose until you lower the forward slider.
+TROT_STRIDE_SCALE = {
+    'front-left':  1.0,
+    'front-right': 1.0,
+    'back-left':   1.0,
+    'back-right':  1.0,
+}
+
 
 # ---------- CoM / stability ----------
 
@@ -703,7 +718,8 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
     duration = TROT_HALF_SECONDS / speed
     # At least four intervals preserve lift/landing even at low frame rates.
     steps = max(4, int(math.ceil(duration * hz)))
-    strides = {leg: stride_left_mm if leg in LEFT_LEGS else stride_right_mm
+    strides = {leg: (stride_left_mm if leg in LEFT_LEGS else stride_right_mm)
+                    * TROT_STRIDE_SCALE.get(leg, 1.0)
                for leg in HIPS}
     frames = []
     for half, swing_pair in enumerate(TROT_PAIRS):
