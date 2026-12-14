@@ -93,7 +93,7 @@ def test_worker_plays_trot_with_live_differential_inputs(monkeypatch):
     monkeypatch.setattr(walker, '_play', play)
     walker._walker_loop(stop)
     assert len(played) == 1
-    assert played[0].name == 'trot_cycle[L+5.0 R+15.0 @2.0x]'
+    assert played[0].name == 'trot_cycle[L+5.0 R+10.0 @2.0x]'
     assert walker.state()['fault'] is None
     assert all(value is not None for value in walker.state()['positions'].values())
 

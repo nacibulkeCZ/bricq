@@ -90,6 +90,10 @@ class Walker:
                 'turn_range': list(TURN_RANGE),
                 'speed_range': list(SPEED_RANGE),
                 'positions': dict(self._positions),
+                'stand_pose': dict(hardware.STAND_POSE),
+                'leg_offsets': {leg: dict(off) for leg, off in hardware.LEG_OFFSETS.items()},
+                'offset_range': list(hardware.LEG_OFFSET_RANGE),
+                'angle_range': list(hardware.ANGLE_RANGE),
             }
 
     # ---- control inputs ----
@@ -123,6 +127,67 @@ class Walker:
                         raise ValueError('unknown leg in stride_scale: %r' % leg)
                     self._stride_scale[leg] = self._clamp(
                         value, 'stride_scale[%s]' % leg, STRIDE_SCALE_RANGE)
+
+    # ---- calibration (shares calibration.json with stand mode) ----
+
+    def _validate_full_pose(self, pose, offsets):
+        """Reject pose+offset combos that would clip any servo (mirrors
+        stand.commands)."""
+        lo, hi = hardware.ANGLE_RANGE
+        for leg in hardware.LEG_SIGNS:
+            channels = hardware.resolve_leg(leg)
+            sign = hardware.LEG_SIGNS[leg]
+            for joint, channel in channels.items():
+                angle = sign * (pose[joint] + offsets[leg][joint])
+                trimmed = angle + hardware.SERVO_TRIMS.get(channel, 0)
+                if not lo <= angle <= hi or not lo <= trimmed <= hi:
+                    raise ValueError(
+                        '%s %s: pose + offset + servo trim exceeds servo range.' % (leg, joint))
+
+    def _parse_angle(self, label, value):
+        lo, hi = hardware.ANGLE_RANGE
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value) or not lo <= value <= hi):
+            raise ValueError('%s must be an integer between %d and %d.' % (label, lo, hi))
+        return int(round(value))
+
+    def update_stand_pose(self, thigh=None, knee=None):
+        """Partial stand-pose update. Writes to calibration.json via the same
+        writer `bricq stand` uses, so both modes stay in sync. Running plans
+        pick up the new base on the next cycle (current cycle keeps its old
+        base, no mid-frame jump)."""
+        candidate = dict(hardware.STAND_POSE)
+        if thigh is not None:
+            candidate['thigh'] = self._parse_angle('thigh', thigh)
+        if knee is not None:
+            candidate['knee'] = self._parse_angle('knee', knee)
+        with self._lock:
+            self._validate_full_pose(candidate, hardware.LEG_OFFSETS)
+            try:
+                hardware.write_stand_pose(candidate)
+            except OSError as error:
+                raise ValueError('Could not save stand pose: ' + str(error))
+        if not self.is_running() and not self._released:
+            self._apply_frame(planner.reference_frame())
+
+    def update_leg_offset(self, leg, joint, offset):
+        """Set one leg's leveling offset. Same validator and writer as stand."""
+        if leg not in hardware.LEG_OFFSETS or joint not in ('thigh', 'knee'):
+            raise ValueError('Unknown leg or joint.')
+        lo, hi = hardware.LEG_OFFSET_RANGE
+        if (isinstance(offset, bool) or not isinstance(offset, (int, float))
+                or not math.isfinite(offset) or not lo <= offset <= hi):
+            raise ValueError('offset must be an integer between %d and %d.' % (lo, hi))
+        candidate = {name: dict(off) for name, off in hardware.LEG_OFFSETS.items()}
+        candidate[leg][joint] = int(round(offset))
+        with self._lock:
+            self._validate_full_pose(hardware.STAND_POSE, candidate)
+            try:
+                hardware.write_leg_offsets(candidate)
+            except OSError as error:
+                raise ValueError('Could not save leg offsets: ' + str(error))
+        if not self.is_running() and not self._released:
+            self._apply_frame(planner.reference_frame())
 
     # ---- lifecycle ----
 
@@ -194,8 +259,14 @@ class Walker:
                     lift = self._lift_mm
                     scale = dict(self._stride_scale)
                     gait = self._gait
-                stride_left = fwd * (1 - turn)
-                stride_right = fwd * (1 + turn)
+                # Turn only *reduces* the inner side; outer stays at `fwd`.
+                # The previous symmetric mix (`fwd * (1 ± turn)`) amplified the
+                # outer side past the slider's own bound and crashed IK (e.g.
+                # fwd=110, turn=+0.2 → stride_right=132, foot x=122 > 119mm
+                # reach). Mental model: forward = top wheel speed, turn = how
+                # much the inner wheel slows down.
+                inner = fwd * (1 - abs(turn))
+                stride_left, stride_right = (inner, fwd) if turn >= 0 else (fwd, inner)
                 # Zero-input short-circuit: hold stand pose instead of running
                 # a full null cycle. Keeps the loop responsive to Start→idle→
                 # Stop sequences without waiting multi-second null cycles.
@@ -325,6 +396,22 @@ def create_app(bus):
         )
         return jsonify(walker.state())
 
+    @app.post('/pose')
+    def _pose():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ValueError('Expected a JSON object with thigh and/or knee.')
+        walker.update_stand_pose(thigh=data.get('thigh'), knee=data.get('knee'))
+        return jsonify(walker.state())
+
+    @app.post('/offset')
+    def _offset():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            raise ValueError('Expected a JSON object with leg, joint, offset.')
+        walker.update_leg_offset(data.get('leg'), data.get('joint'), data.get('offset'))
+        return jsonify(walker.state())
+
     @app.post('/heartbeat')
     def _heartbeat():
         walker.heartbeat()
@@ -401,6 +488,21 @@ _PAGE = r'''<!doctype html>
 <input id="scale-br" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
 </section>
 
+<section>
+<h2>Stand pose calibration</h2>
+<p>Same calibration file as <code>bricq stand</code> — changes save instantly and persist across <code>bricq update</code>. Adjust while stopped to see the pose; adjust while walking to retune mid-cycle (new base takes effect on the next cycle).</p>
+<label for="pose-thigh">Thigh (all legs) <span id="pose-thigh-val">0°</span></label>
+<input id="pose-thigh" type="range" min="-90" max="90" step="1" value="0">
+<label for="pose-knee">Knee (all legs) <span id="pose-knee-val">0°</span></label>
+<input id="pose-knee" type="range" min="-90" max="90" step="1" value="0">
+</section>
+
+<section>
+<h2>Per-leg leveling</h2>
+<p>Added on top of the stand pose above. Use small steps to level the four feet. Saved to the same calibration file.</p>
+<div id="leveling"></div>
+</section>
+
 <script>
 const forwardEl=document.getElementById('forward');
 const turnEl=document.getElementById('turn');
@@ -418,9 +520,16 @@ const pills=document.getElementById('pills');
 const fpEl=document.getElementById('fp');
 const statusEl=document.getElementById('status');
 const scaleEls={'front-left':'scale-fl','front-right':'scale-fr','back-left':'scale-bl','back-right':'scale-br'};
+const poseThighEl=document.getElementById('pose-thigh');
+const poseKneeEl=document.getElementById('pose-knee');
+const poseThighVal=document.getElementById('pose-thigh-val');
+const poseKneeVal=document.getElementById('pose-knee-val');
+const levelingEl=document.getElementById('leveling');
+const fmtDeg=a=>`${a>0?'+':''}${a}°`;
 let running=false;
 let released=false;
 let heartbeatTimer=null;
+let levelingBuilt=false;
 
 function showControls(){
   forwardVal.textContent=forwardEl.value;
@@ -463,6 +572,56 @@ async function pushControl(){
   try{renderState(await post('/control',payload()));}catch(e){statusEl.textContent='control failed: '+e.message;}
 }
 
+async function sendPose(body){
+  try{renderState(await post('/pose',body));statusEl.textContent='Stand pose saved.';}
+  catch(e){statusEl.textContent='pose failed: '+e.message;try{renderState(await get('/state'));}catch(_){}}
+}
+async function sendOffset(leg,joint,value){
+  try{renderState(await post('/offset',{leg,joint,offset:value}));statusEl.textContent=`${leg} ${joint} offset saved (${fmtDeg(value)}).`;}
+  catch(e){statusEl.textContent='offset failed: '+e.message;try{renderState(await get('/state'));}catch(_){}}
+}
+poseThighEl.addEventListener('input',()=>{poseThighVal.textContent=fmtDeg(Number(poseThighEl.value))+' (preview)';});
+poseKneeEl .addEventListener('input',()=>{poseKneeVal .textContent=fmtDeg(Number(poseKneeEl .value))+' (preview)';});
+poseThighEl.addEventListener('change',()=>sendPose({thigh:Number(poseThighEl.value)}));
+poseKneeEl .addEventListener('change',()=>sendPose({knee: Number(poseKneeEl .value)}));
+
+function buildLeveling(state){
+  const legs=Object.keys(state.leg_offsets).sort();
+  const [lo,hi]=state.offset_range;
+  for(const leg of legs){
+    const panel=document.createElement('div');
+    const title=document.createElement('h3');title.textContent=leg;title.style.margin='12px 0 4px';panel.appendChild(title);
+    for(const joint of ['thigh','knee']){
+      const key=`off-${leg}-${joint}`;
+      const row=document.createElement('div');
+      row.innerHTML=`<label for="${key}">${joint} offset <span id="${key}-val"></span></label>
+        <input id="${key}" type="range" min="${lo}" max="${hi}" step="1" value="0">`;
+      panel.appendChild(row);
+      const slider=row.querySelector('input');
+      slider.addEventListener('input',()=>{document.getElementById(key+'-val').textContent=fmtDeg(Number(slider.value))+' (preview)';});
+      slider.addEventListener('change',()=>sendOffset(leg,joint,Number(slider.value)));
+    }
+    levelingEl.appendChild(panel);
+  }
+  levelingBuilt=true;
+}
+function refreshCalibration(state){
+  if(!levelingBuilt)buildLeveling(state);
+  if(document.activeElement!==poseThighEl)poseThighEl.value=state.stand_pose.thigh;
+  if(document.activeElement!==poseKneeEl )poseKneeEl .value=state.stand_pose.knee;
+  poseThighVal.textContent=fmtDeg(state.stand_pose.thigh);
+  poseKneeVal .textContent=fmtDeg(state.stand_pose.knee);
+  for(const [leg,joints] of Object.entries(state.leg_offsets)){
+    for(const [joint,value] of Object.entries(joints)){
+      const key=`off-${leg}-${joint}`;
+      const el=document.getElementById(key);
+      if(el&&document.activeElement!==el)el.value=value;
+      const lbl=document.getElementById(key+'-val');
+      if(lbl)lbl.textContent=fmtDeg(value);
+    }
+  }
+}
+
 function renderState(s){
   running=!!s.running;
   released=!!s.released;
@@ -482,6 +641,7 @@ function renderState(s){
   if(running)gaitEl.value=s.gait;
   document.getElementById('trot-note').hidden=gaitEl.value!=='trot';
   addPill('gait: '+s.gait);
+  if(s.stand_pose&&s.leg_offsets)refreshCalibration(s);
 }
 
 startBtn.addEventListener('click',async()=>{
