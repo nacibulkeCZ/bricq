@@ -28,7 +28,7 @@ from modes import _walklab_planner as planner  # noqa: E402
 from modes import _walklab_runner as runner  # noqa: E402
 
 
-FORWARD_RANGE_MM = (-90.0, 90.0)   # negative = reverse
+FORWARD_RANGE_MM = (-110.0, 110.0)   # negative = reverse
 TURN_RANGE = (-1.0, 1.0)           # -1 full left, +1 full right
 SPEED_RANGE = planner.SPEED_RANGE  # share walklab's bounds
 DEFAULT_LIFT_MM = 10.0
@@ -376,13 +376,13 @@ _PAGE = r'''<!doctype html>
 <select id="gait"><option value="crawl">Crawl</option><option value="trot">Trot (experimental)</option></select>
 <p id="trot-note" hidden>Trot lifts diagonal pairs together and needs dynamic balance. Test with the body supported first; start with a small stride. Static stability is not guaranteed.</p>
 <label for="forward">Forward (mm/cycle) <span id="forward-val">0</span></label>
-<input id="forward" type="range" min="-90" max="90" step="1" value="0">
+<input id="forward" type="range" min="-110" max="110" step="1" value="0">
 <label for="turn">Turn (−left / +right) <span id="turn-val">0.00</span></label>
 <input id="turn" type="range" min="-1" max="1" step="0.05" value="0">
 <label for="speed">Speed × <span id="speed-val">1.0</span></label>
 <input id="speed" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
 <label for="lift">Foot lift (mm) <span id="lift-val">10</span></label>
-<input id="lift" type="range" min="1" max="20" step="1" value="10">
+<input id="lift" type="range" min="1" max="30" step="1" value="10">
 <p>Lower foot lift if a knee reaches its limit. Check that the feet still clear the ground.</p>
 <button id="start-btn" type="button">Start walking</button>
 <button id="stop-btn" class="stop" type="button" disabled>Stop</button>

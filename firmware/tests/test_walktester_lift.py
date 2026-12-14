@@ -29,7 +29,7 @@ def test_lower_lift_fits_calibrated_crouch(monkeypatch, stride):
 
 
 @pytest.mark.parametrize('builder', [planner.arcing_cycle, planner.trot_cycle])
-@pytest.mark.parametrize('lift', [0, 21, True, float('nan'), '10'])
+@pytest.mark.parametrize('lift', [0, 31, True, float('nan'), '10'])
 def test_planners_reject_invalid_lift(builder, lift):
     with pytest.raises(planner.PlanError, match='lift_mm'):
         builder(lift_mm=lift)
@@ -49,7 +49,7 @@ def test_lift_control_and_restart_clear_previous_gait_status():
     walker = app.config['WALKTESTER_WALKER']
     assert client.get('/state').json['lift_mm'] == 10
     assert client.post('/control', json={'lift_mm': 6}).json['lift_mm'] == 6
-    assert client.post('/control', json={'lift_mm': 21}).status_code == 400
+    assert client.post('/control', json={'lift_mm': 31}).status_code == 400
     walker._last_cycle_name = 'trot_cycle'
     walker._cycles_completed = 12
     try:

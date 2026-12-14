@@ -118,7 +118,7 @@ MIN_POLYGON_MARGIN_MM = 5.0
 
 HZ = 20                    # frames per second
 LIFT_HEIGHT_MM = 15.0
-LIFT_RANGE_MM = (1.0, 20.0)
+LIFT_RANGE_MM = (1.0, 30.0)
 SETTLE_SECONDS = 0.25
 TRANSFER_SECONDS = 0.60    # body shift before a lift
 LIFT_SECONDS = 0.30
