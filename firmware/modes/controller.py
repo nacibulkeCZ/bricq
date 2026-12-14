@@ -932,14 +932,19 @@ const rightStick=makeStick('stick-right',(x,y,released)=>{rightX=x;rightY=y;sche
 
 const leftLabel=document.getElementById('left-label');
 const rightLabel=document.getElementById('right-label');
+let currentLeftMode=null, currentRightMode=null;
 function applyStickModes(activeGait){
-  if(activeGait==='spot'){
-    leftStick.setMode('y');  rightStick.setMode('y');
-    leftLabel.textContent='left pair'; rightLabel.textContent='right pair';
-  }else{
-    leftStick.setMode('y');  rightStick.setMode('x');
-    leftLabel.textContent='forward'; rightLabel.textContent='turn';
-  }
+  // Only call setMode when the mode actually *changes*. setMode resets the
+  // thumb and fires onChange, which would POST {0,0,0,0} on every state
+  // poll — the robot would twitch to hold-pose every 800ms no matter what
+  // the operator was doing. Guarding against this fixes most of the
+  // "walking feels stuttery" symptom.
+  const newLeft='y';
+  const newRight=(activeGait==='spot')?'y':'x';
+  if(newLeft!==currentLeftMode){leftStick.setMode(newLeft);currentLeftMode=newLeft;}
+  if(newRight!==currentRightMode){rightStick.setMode(newRight);currentRightMode=newRight;}
+  leftLabel.textContent=(activeGait==='spot')?'left pair':'forward';
+  rightLabel.textContent=(activeGait==='spot')?'right pair':'turn';
 }
 applyStickModes('trot');
 
@@ -1011,7 +1016,14 @@ function render(s){
 
 startBtn.addEventListener('click',async()=>{
   try{render(await post('/start',{gait}));setStatus('Driving.');
-    if(!heartbeatTimer) heartbeatTimer=setInterval(()=>post('/heartbeat',null).catch(()=>{}),500);
+    // 1000ms heartbeat, half the server-side 2s timeout budget. 500ms was
+    // overkill — doubles the HTTP load on the Pi for no safety benefit.
+    // Skip if the tab is hidden: a long lock-screen would otherwise queue
+    // up a burst of requests to fire on wake-up.
+    if(!heartbeatTimer) heartbeatTimer=setInterval(()=>{
+      if(document.hidden) return;
+      post('/heartbeat',null).catch(()=>{});
+    },1000);
   }catch(e){setStatus('start: '+e.message);}
 });
 stopBtn.addEventListener('click',async()=>{
@@ -1105,7 +1117,14 @@ fsBtn.addEventListener('click',()=>{
   }
 });
 
-setInterval(async()=>{try{render(await get('/state'));}catch(_){}},800);
+// State poll 2s — the stick/bias/heartbeat POST responses already carry
+// state, so the only thing this catches is server-side state changes with
+// no client-initiated request (fault, heartbeat timeout, cycles counter).
+// 800ms was overkill and loaded the Pi.
+setInterval(async()=>{
+  if(document.hidden) return;
+  try{render(await get('/state'));}catch(_){}
+},2000);
 (async()=>{
   try{render(await get('/state'));setStatus('Ready. Hit Start, then push the sticks.');}
   catch(e){setStatus(e.message);}
