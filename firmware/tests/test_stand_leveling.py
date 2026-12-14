@@ -126,7 +126,7 @@ def test_trot_rejects_trim_clipping_from_valid_stand_offset(rig):
     assert client.post('/pose', json={}).status_code == 200
     bus.calls.clear()
     with pytest.raises(planner.PlanError, match='signed \\+ trim'):
-        planner.trot_cycle(50, 50)
+        planner.trot_cycle(50, 50, lift_mm=20)
     assert bus.calls == []
 
 

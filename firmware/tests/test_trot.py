@@ -36,10 +36,9 @@ def test_diagonal_contacts_and_paw_arc(monkeypatch):
         for leg, (x, z) in frame.legs.items():
             stride = 10 if leg in planner.LEFT_LEGS else 20
             if leg in planner.TROT_PAIRS[half]:
-                # Swing pair: toe paws toward hip center (fronts +x, backs -x)
-                # by `stride * arc` and lifts by `LIFT_HEIGHT_MM * arc` from REF.
-                direction = planner.TROT_SWING_SIGN[leg]
-                assert x == pytest.approx(planner.REF_TOE[leg][0] + direction * stride * arc)
+                # Swing pair: toe paws forward by `stride * arc` and lifts by
+                # `LIFT_HEIGHT_MM * arc` from REF.
+                assert x == pytest.approx(planner.REF_TOE[leg][0] + stride * arc)
                 assert z == pytest.approx(planner.REF_TOE[leg][1] - planner.LIFT_HEIGHT_MM * arc)
             else:
                 # Planted pair: stays exactly at REF, no hip-frame drift.

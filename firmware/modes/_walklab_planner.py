@@ -9,18 +9,19 @@ the same axis orientation as the body frame, translated to the hip origin.
 IK operates in the hip's sagittal (x, z) plane — the 2-DOF knee doesn't move
 the foot in y.
 
-Stance convention ("thighs inward")
------------------------------------
+Stance convention
+-----------------
 `REF_TOE[leg]` is where the toe sits in its own hip frame when the robot is
-standing at `hardware.STAND_POSE`. For the inward stance the operator picked,
-each toe sits on the body-center side of its hip in fore-aft:
-
-    front hips: toe_x < 0  (toe behind front hip, toward body center)
-    back  hips: toe_x > 0  (toe in front of back hip, toward body center)
+standing at `hardware.STAND_POSE`. All four legs are physically identical and
+mounted in the same posture at stand pose — foot directly below the hip pivot
+with a small backward offset. One REF applies to every leg.
 
 The IK branch per leg is chosen so the knee bulges forward in body frame for
-all four legs — which matches the operator-observed "front knees outward,
-back knees inward" description (both equate to knees forward of body-center).
+all four legs. For a toe at REF_TOE, the KNEE_BACKWARD solution puts the knee
+forward of the hip's vertical line on every leg for this geometry — not the
+KNEE_FORWARD solution. Don't change without re-deriving from REF_TOE + HIPS:
+the wrong branch commands motion in the opposite assembly and saturates the
+knee servo several times faster than necessary.
 
 Motion as deltas from stand
 ---------------------------
@@ -59,29 +60,19 @@ HIPS = {
 }
 
 # Reference toe position in each leg's hip frame (mm). x forward, z down.
-INWARD_TOE_X = 30.0
+# Measured off the physical build: foot sits ~5mm behind the hip pivot and
+# ~130mm below it at stand pose. All four legs mount in the same posture, so
+# one REF applies to all.
+STAND_TOE_X = -5.0
 STAND_HEIGHT = 130.0
 
-REF_TOE = {
-    'front-left':  (-INWARD_TOE_X, STAND_HEIGHT),
-    'front-right': (-INWARD_TOE_X, STAND_HEIGHT),
-    'back-left':   (+INWARD_TOE_X, STAND_HEIGHT),
-    'back-right':  (+INWARD_TOE_X, STAND_HEIGHT),
-}
+REF_TOE = {leg: (STAND_TOE_X, STAND_HEIGHT) for leg in HIPS}
 
-# Which IK branch matches the operator's observed stance ("front knees outward,
-# back knees inward" — both knees forward in body frame, i.e. knee_x > hip_x
-# per leg). For a toe at REF_TOE, the KNEE_BACKWARD solution puts the knee
-# forward of the thigh line on ALL four legs for this geometry — not the
-# KNEE_FORWARD solution. Don't change without re-deriving from REF_TOE + HIPS:
-# the wrong branch commands motion in the opposite assembly and saturates the
-# knee servo several times faster than necessary.
-IK_BRANCH = {
-    'front-left':  kin.BRANCH_KNEE_BACKWARD,
-    'front-right': kin.BRANCH_KNEE_BACKWARD,
-    'back-left':   kin.BRANCH_KNEE_BACKWARD,
-    'back-right':  kin.BRANCH_KNEE_BACKWARD,
-}
+# KNEE_BACKWARD puts the knee forward of the hip's vertical line for this
+# geometry — matches the physical build. Don't change without re-deriving from
+# REF_TOE + HIPS: the wrong branch commands motion in the opposite assembly
+# and saturates the knee servo several times faster than necessary.
+IK_BRANCH = {leg: kin.BRANCH_KNEE_BACKWARD for leg in HIPS}
 
 # Per-leg per-joint mounting flip. Hardware bring-up: all four thighs moved
 # opposite the planner's forward-positive convention, so every thigh entry is
@@ -105,19 +96,6 @@ TROT_STRIDE_SCALE = {
     'back-right':  1.0,
 }
 
-# Swing direction per leg in body-frame x. Chosen so every leg sweeps toward
-# (and past) its hip x=0 line — that's the direction with the biggest thigh
-# arc for a given toe displacement. Fronts have REF behind their hip (x<0),
-# so forward (+1) is the across-hip direction. Backs have REF ahead of their
-# hip (x>0), so backward (-1) crosses the hip. Without this, backs barely
-# rotate the thigh even at max stride (REF already forward of hip = small
-# arc to reach further forward).
-TROT_SWING_SIGN = {
-    'front-left':  +1,
-    'front-right': +1,
-    'back-left':   -1,
-    'back-right':  -1,
-}
 
 
 # ---------- CoM / stability ----------
@@ -746,8 +724,7 @@ def trot_cycle(stride_left_mm=15.0, stride_right_mm=15.0, speed=1.0, hz=HZ,
                 stride = strides[leg]
                 x, z = REF_TOE[leg]
                 if leg in swing_pair and stride != 0:
-                    direction = TROT_SWING_SIGN.get(leg, +1)
-                    legs[leg] = leg_command(leg, x + direction * stride * arc, z - lift_mm * arc)
+                    legs[leg] = leg_command(leg, x + stride * arc, z - lift_mm * arc)
                 else:
                     legs[leg] = leg_command(leg, x, z)
             frames.append(Frame(t=(half + u) * duration, legs=legs))
