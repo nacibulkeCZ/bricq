@@ -1,11 +1,19 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('wifi','status','login','push')][string]$Command = 'status',
-    [ValidateSet('on','off','manual')][string]$Action = 'on'
+    [ValidateSet('wifi','status','login','push','music')][string]$Command = 'status',
+    [string]$Action = 'on',
+    [string]$Song
 )
 $ErrorActionPreference = 'Stop'
 $usb = '10.12.194.1'
 try {
+    if ($Command -eq 'music') {
+        . "$PSScriptRoot\bricq-push.ps1"
+        . "$PSScriptRoot\bricq-music.ps1"
+        Invoke-BricqMusic -Action $Action -Song $Song -UsbAddress $usb
+        exit 0
+    }
+    if ($Action -notin @('on','off','manual')) { throw 'Expected on, off or manual.' }
     if ($Command -eq 'login') { & ssh -o "HostName=$usb" bricq; exit $LASTEXITCODE }
     if ($Command -eq 'status') { & ssh -o "HostName=$usb" bricq 'bricq status'; exit $LASTEXITCODE }
     if ($Command -eq 'push') {

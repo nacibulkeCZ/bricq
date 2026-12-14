@@ -21,7 +21,7 @@ def rig(monkeypatch):
 
 
 def arm(d, post, gait='trot'):
-    return post('arm', gait=gait, generation=d.generation, stride=55,
+    return post('arm', gait=gait, generation=d.generation, stride=65,
                 lift=8 if gait == 'trot' else 9, period=.8 if gait == 'trot' else 2)
 
 
@@ -60,7 +60,7 @@ def test_phone(rig, gait):
 @pytest.mark.parametrize('gait,minimum', [('trot', .5), ('crawl', 1.)])
 def test_fast_cycle(rig, gait, minimum):
     d, client, post, advance = rig
-    settings = dict(gait=gait, generation=d.generation, stride=55, lift=10)
+    settings = dict(gait=gait, generation=d.generation, stride=65, lift=10)
     assert post('arm', period=minimum-.05, **settings).status_code == 409
     assert not d.bus.calls
     token = post('arm', period=minimum, **settings).json['token']
@@ -78,10 +78,35 @@ def test_fast_cycle(rig, gait, minimum):
     assert d.positions == d.rest and d.state == 'Standing' and not d.single
 
 
+@pytest.mark.parametrize('end', ['finish', 'stop', 'timeout'])
+def test_wiggle(rig, end):
+    d, client, post, advance = rig
+    assert post('wiggle', seq=1).status_code == 409
+    token = arm(d, post).json['token']
+    advance()
+    assert post('wiggle', token=token, seq=1).json['state'] == 'Wiggle'
+    advance(10)
+    assert d.positions != d.rest
+    assert post('cycle', token=token, seq=2).status_code == 409
+    if end == 'finish':
+        for n in range(10):
+            post('drive', token=token, seq=n+3, forward=0, turn=0)
+            advance(10)
+        assert d.state == 'Standing'
+    elif end == 'stop':
+        post('stop')
+        advance(8)
+        assert not d.owner
+    else:
+        advance(30)
+        assert d.state == 'Link lost'
+    assert d.positions == d.rest
+
+
 def test_stride_limit(rig):
     d, client, post, advance = rig
-    assert b'id="stride" type="range" min="4" max="55" value="12"' in client.get('/').data
-    assert post('arm', generation=d.generation, gait='trot', stride=55.1,
+    assert b'id="stride" type="range" min="4" max="65" value="12"' in client.get('/').data
+    assert post('arm', generation=d.generation, gait='trot', stride=65.1,
                 lift=6, period=1).status_code == 409
     advance()
     assert not d.bus.calls

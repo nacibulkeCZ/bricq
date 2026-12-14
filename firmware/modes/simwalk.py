@@ -11,6 +11,7 @@ from flask import Flask, jsonify, request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hardware
+from modes import music
 from modes import _walklab_planner as planner
 
 LEGS = ('front-left', 'front-right', 'back-left', 'back-right')
@@ -42,7 +43,7 @@ def number(data, key, low, high):
     return v
 
 
-def targets(settings, phase, forward, turn, blend):
+def targets(settings, phase, forward, turn, blend, sway=0):
     gait, stride, lift, period = settings
     result = {}
     for i, leg in enumerate(LEGS):
@@ -50,7 +51,8 @@ def targets(settings, phase, forward, turn, blend):
         distance = stride * forward * (1-abs(turn) if inner else 1)
         dx, dy = foot(i, gait, phase, distance, lift)
         x, z = planner.REF_TOE[leg]
-        cmd = planner.leg_command(leg, x + dx*blend, z - dy*blend)
+        side = 1 if leg.endswith('left') else -1
+        cmd = planner.leg_command(leg, x + dx*blend, z - dy*blend - side*sway)
         for joint, angle in [('thigh', cmd.thigh_deg), ('knee', cmd.knee_deg)]:
             channel = hardware.resolve_leg(leg)[joint]
             if channel in result or not 0 <= channel < 16:
@@ -63,7 +65,7 @@ def preflight(data):
     gait = data.get('gait')
     if gait not in ('trot', 'crawl'):
         raise ValueError('Select trot or crawl')
-    settings = (gait, number(data, 'stride', 4, 55), number(data, 'lift', 2, 10),
+    settings = (gait, number(data, 'stride', 4, 65), number(data, 'lift', 2, 10),
                 number(data, 'period', .5 if gait == 'trot' else 1, 3))
     # Sample both directions and the stationary inside pair. Live frames
     # are checked again by leg_command, including the current channel trims.
@@ -138,13 +140,16 @@ class Driver:
         seq = number(data, 'seq', 1, 2**53)
         if seq <= self.seq:
             raise ValueError('Stale input')
-        if op == 'cycle':
+        if op in ('cycle', 'wiggle'):
             if self.single or self.forward or self.blend or self.positions != self.rest:
                 raise ValueError('Wait for stand')
+            if op == 'wiggle':
+                for n in range(97):
+                    targets(self.settings, 0, 0, 0, 0, 8*math.sin(4*math.pi*n/96))
             self.phase = 0
-            self.single = True
+            self.single = op
             self.turn = 0
-            self.state = 'One cycle'
+            self.state = 'Wiggle' if op == 'wiggle' else 'One cycle'
         elif op == 'drive':
             forward = number(data, 'forward', -1, 1)
             turn = number(data, 'turn', -1, 1)
@@ -166,7 +171,7 @@ class Driver:
             if self.owner:
                 self.state = 'Standing' if self.positions == self.rest else 'Returning'
             return
-        self.phase += dt / self.settings[3]
+        self.phase += dt / (2.4 if self.single == 'wiggle' else self.settings[3])
         if self.single and self.phase >= 1:
             self.single = False
             self.phase = self.blend = 0
@@ -174,6 +179,10 @@ class Driver:
             self.write(self.rest)
             return
         self.phase %= 1
+        if self.single == 'wiggle':
+            sway = 8*math.sin(4*math.pi*self.phase)
+            self.write(targets(self.settings, 0, 0, 0, 0, sway))
+            return
         self.blend = min(1, self.blend + dt/.45)
         amount = 1 if self.single else self.forward
         self.state = 'One cycle' if self.single else self.settings[0].title()
@@ -195,8 +204,9 @@ def hardware_channels():
     return {ch for leg in LEGS for ch in hardware.resolve_leg(leg).values()}
 
 
-def create_app(driver):
+def create_app(driver, player=None):
     app = Flask(__name__)
+    music.register(app, player or music.Player())
     app.config['MAX_CONTENT_LENGTH'] = 1024
 
     @app.get('/')
@@ -229,7 +239,8 @@ def main():
     if isinstance(bus, hardware.FakeServoBus):
         raise RuntimeError('No real servo driver available. Check ServoKit installation.')
     driver = Driver(bus)
-    app = create_app(driver)
+    player = music.Player()
+    app = create_app(driver, player)
     done = Event()
     thread = Thread(target=driver.run, args=(done,), daemon=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
@@ -241,6 +252,7 @@ def main():
         done.set()
         thread.join()
         driver.halt(True)
+        player.stop()
 
 
 PAGE = r"""<!doctype html>
@@ -269,17 +281,22 @@ fieldset{border:0;padding:0;margin:8px 0}label{min-height:42px}
 input{flex:1;min-width:0;accent-color:#86e9cf}output{min-width:72px;text-align:right}
 small{color:#abc0c8;display:block;margin:10px 0}
 @media(max-height:460px){.pads{margin:3px 0}header{margin-bottom:4px}button,select{min-height:40px}}
+#songs{min-width:0;flex:2}#now{overflow-wrap:anywhere}
+#cycle,#wiggle,#gait,#arm{min-width:0;padding:3px}
 </style>
 <header>BRICQ / SIMWALK <span id="status">Connecting…</span></header>
 <div class="row"><select id="gait" aria-label="Gait"><option value="trot">Trot</option>
 <option value="crawl">Crawl</option></select><button id="arm" disabled>Stand</button>
-<button id="cycle" disabled>1 cycle</button></div>
+<button id="cycle" disabled>1 cycle</button><button id="wiggle" disabled>Wiggle</button></div>
 <div class="pads"><section>DRIVE ↕<div class="pad" id="drive"><i></i></div></section>
 <section>STEER ↔<div class="pad" id="turn"><i></i></div></section></div>
 <div class="row"><button id="stop">STOP</button><button id="release">Release servos</button></div>
 <small>Stop holds stand. Release cuts holding torque and the robot may drop. Support it first.</small>
+<div class="row"><select id="songs" aria-label="Song"><option value="">No songs</option></select>
+<button id="play" disabled>Play</button><button id="silence">Stop song</button></div>
+<small id="now" role="status"></small>
 <fieldset id="tuning">
-<label>Stride<input id="stride" type="range" min="4" max="55" value="12"><output></output></label>
+<label>Stride<input id="stride" type="range" min="4" max="65" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>
 <label>Cycle<input id="period" type="range" min="0.5" max="3" step="0.05" value="1.2"><output></output></label>
 <small>Shorter cycles are faster. Try a short stride first. Long strides can hit the servo rate limit.</small>
@@ -308,6 +325,7 @@ function display(s){
   canDrive=!!token && ['Standing','Trot','Crawl','Returning'].includes(s.state);
   if(ready && !one)el('cycle').disabled=!!axes.drive;
   else el('cycle').disabled=true;
+  el('wiggle').disabled=el('cycle').disabled;
 }
 async function send(data){
   const res=await fetch('/command',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -323,7 +341,7 @@ async function refresh(){
 function clearPads(){reset.forEach(f=>f())}
 async function halt(op='stop'){
   const n=++epoch;token=null;ready=arming=one=busy=false;clearPads();
-  el('cycle').disabled=el('arm').disabled=true;statusText('Stopping…');
+  el('wiggle').disabled=el('cycle').disabled=el('arm').disabled=true;statusText('Stopping…');
   try{const s=await send({op});if(n===epoch)display(s)}
   catch{statusText('Link lost • check robot')}
 }
@@ -338,7 +356,7 @@ el('arm').onclick=async()=>{
 };
 async function pulse(op='drive'){
   if(!token || busy)return;
-  if(one){op='cycle';one=false}
+  if(one){op=one;one=false}
   const n=epoch;busy=true;
   try{
     const s=await send({op,token,seq:++seq,forward:axes.drive,turn:axes.turn});
@@ -346,7 +364,11 @@ async function pulse(op='drive'){
   }catch(e){if(n===epoch){one=false;token=null;clearPads();statusText(e.message);refresh()}}
   finally{if(n===epoch)busy=false}
 }
-el('cycle').onclick=()=>{if(ready && !axes.drive){one=true;clearPads();el('cycle').disabled=true;pulse()}};
+for(const action of ['cycle','wiggle'])el(action).onclick=()=>{
+  if(ready && !axes.drive && !one){
+    one=action;clearPads();el('wiggle').disabled=el('cycle').disabled=true;pulse();
+  }
+};
 el('stop').onclick=()=>halt();el('release').onclick=()=>halt('release');
 for(const id of ['drive','turn']){
   const pad=el(id), knob=pad.firstElementChild, vertical=id==='drive';
@@ -375,6 +397,31 @@ for(const id of ['drive','turn']){
 function leave(){if(token || arming)halt()}
 window.onpagehide=window.onblur=leave;
 document.onvisibilitychange=()=>{if(document.hidden)leave()};
+let songList='',audioRequest=0;
+async function audio(op){
+  const box=el('songs'), id=++audioRequest;
+  try{
+    const r=await fetch('/music',op?{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({op,name:box.value})}:{cache:'no-store'});
+    const s=await r.json();if(id!==audioRequest)return;
+    if(!r.ok)throw Error(s.error||'Audio command failed');
+    const key=JSON.stringify(s.songs);
+    if(songList!==key){
+      const old=box.value;
+      box.replaceChildren(...s.songs.map(name=>new Option(name,name)));
+      if(!s.songs.length)box.add(new Option('No songs',''));
+      else if(s.songs.includes(old))box.value=old;
+      songList=key;
+    }
+    el('play').disabled=!box.value;
+    el('now').textContent=s.error||(s.playing?'Playing '+s.playing:
+      s.songs.length?'Music stopped':'Upload from your PC with bricq music');
+  }catch(e){if(id===audioRequest)el('now').textContent=e.message}
+}
+el('play').onclick=()=>audio('play');
+el('silence').onclick=()=>audio('stop');
+setInterval(()=>{if(!document.hidden)audio()},4000);
+audio();
 setInterval(()=>pulse(),100);
 setInterval(()=>{if(!token && !document.hidden)refresh()},2000);
 refresh();
