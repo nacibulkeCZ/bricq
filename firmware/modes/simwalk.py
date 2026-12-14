@@ -64,7 +64,7 @@ def preflight(data):
     if gait not in ('trot', 'crawl'):
         raise ValueError('Select trot or crawl')
     settings = (gait, number(data, 'stride', 4, 55), number(data, 'lift', 2, 10),
-                number(data, 'period', .8 if gait == 'trot' else 2, 3))
+                number(data, 'period', .5 if gait == 'trot' else 1, 3))
     # Sample both directions and the stationary inside pair. Live frames
     # are checked again by leg_command, including the current channel trims.
     for direction in (-1, 0, 1):
@@ -281,7 +281,8 @@ small{color:#abc0c8;display:block;margin:10px 0}
 <fieldset id="tuning">
 <label>Stride<input id="stride" type="range" min="4" max="55" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>
-<label>Cycle<input id="period" type="range" min=".8" max="3" step=".1" value="1.2"><output></output></label>
+<label>Cycle<input id="period" type="range" min="0.5" max="3" step="0.05" value="1.2"><output></output></label>
+<small>Shorter cycles are faster. Try a short stride first. Long strides can hit the servo rate limit.</small>
 </fieldset>
 <small>Stop to tune. Hold the left stick to walk. One cycle moves forward automatically. Use on a trusted network.</small>
 <script>
@@ -295,7 +296,7 @@ function tune(){
 }
 el('gait').onchange=()=>{
   const trot=el('gait').value==='trot';
-  el('period').min=trot ? 0.8 : 2;el('period').value=trot?1.2:2.4;tune();
+  el('period').min=trot ? 0.5 : 1;el('period').value=trot?1.2:2.4;tune();
 };
 el('tuning').oninput=tune;tune();
 function display(s){

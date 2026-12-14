@@ -57,6 +57,27 @@ def test_phone(rig, gait):
     assert post('drive', token=token, seq=17, forward=1, turn=0).status_code == 409
 
 
+@pytest.mark.parametrize('gait,minimum', [('trot', .5), ('crawl', 1.)])
+def test_fast_cycle(rig, gait, minimum):
+    d, client, post, advance = rig
+    settings = dict(gait=gait, generation=d.generation, stride=55, lift=10)
+    assert post('arm', period=minimum-.05, **settings).status_code == 409
+    assert not d.bus.calls
+    token = post('arm', period=minimum, **settings).json['token']
+    advance()
+    assert post('cycle', token=token, seq=1).status_code == 200
+    for frame in range(round(minimum*sw.HZ)):
+        if frame % 8 == 0:
+            assert post('drive', token=token, seq=frame+2, forward=0, turn=0).status_code == 200
+        previous = d.positions.copy()
+        advance()
+        assert max(abs(d.positions[ch]-v) for ch, v in previous.items()) <= 5
+        if frame == 7:
+            assert d.positions != d.rest and d.single
+    advance(10)
+    assert d.positions == d.rest and d.state == 'Standing' and not d.single
+
+
 def test_stride_limit(rig):
     d, client, post, advance = rig
     assert b'id="stride" type="range" min="4" max="55" value="12"' in client.get('/').data
