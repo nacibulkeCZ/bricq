@@ -33,7 +33,7 @@ import os
 import signal
 import sys
 import time
-from threading import Event, Lock, Thread
+from threading import Event, RLock, Thread
 
 from flask import Flask, Response, jsonify, request
 
@@ -62,9 +62,12 @@ SPOT_PHASES = {
     'back-left':   math.pi,
 }
 
-# Fixed pace / lift — mobile UI stays simple. Tune here if the robot needs it.
-FIXED_SPEED = 1.5
-FIXED_LIFT_MM = 20.0
+# Default pace / lift when nothing is tuned via the Settings popup.
+# Live-tunable at runtime via /control, matching walktester.
+DEFAULT_SPEED = 1.5
+DEFAULT_LIFT_MM = 20.0
+SPEED_RANGE = planner.SPEED_RANGE
+STRIDE_SCALE_RANGE = (0.5, 2.0)
 
 # Weight-shift sliders: positive value pushes that pair's foot DOWN in the
 # hip frame, i.e. that end of the body rises (CoM shifts toward the other
@@ -87,17 +90,28 @@ class Driver:
     def __init__(self, bus, clock=time.monotonic):
         self._bus = bus
         self._clock = clock
-        self._lock = Lock()
+        # RLock because stop()/_driver_loop take the lock and then call
+        # _biased_hold_frame, which also takes it. A plain Lock deadlocks.
+        self._lock = RLock()
         self._thread = None
         self._stop = None
         self._released = False
         self._fault = None
+        # Stick axes. Both tracked so trot/crawl can use left_y=forward,
+        # right_x=turn while spot uses left_y/right_y as tank-steer.
+        self._left_x = 0.0
         self._left_y = 0.0
+        self._right_x = 0.0
         self._right_y = 0.0
         self._front_bias = 0.0
         self._back_bias = 0.0
         self._gait = 'trot'
         self._spot_scale = 1.0
+        # Trot/crawl tuning — same knobs walktester exposes. Defaults match
+        # walktester so the robot behaves the same here as there.
+        self._speed = 1.5
+        self._lift_mm = 20.0
+        self._stride_scale = dict(planner.TROT_STRIDE_SCALE)
         self._wiggle_requested = False
         self._wiggling = False
         self._cycles_completed = 0
@@ -120,7 +134,9 @@ class Driver:
                 'running': self.is_running(),
                 'released': self._released,
                 'fault': self._fault,
+                'left_x': self._left_x,
                 'left_y': self._left_y,
+                'right_x': self._right_x,
                 'right_y': self._right_y,
                 'front_bias_mm': self._front_bias,
                 'back_bias_mm': self._back_bias,
@@ -129,6 +145,12 @@ class Driver:
                 'gait': self._gait,
                 'spot_scale': self._spot_scale,
                 'spot_scale_range': list(SPOT_SCALE_RANGE),
+                'speed': self._speed,
+                'speed_range': list(SPEED_RANGE),
+                'lift_mm': self._lift_mm,
+                'lift_range_mm': list(planner.LIFT_RANGE_MM),
+                'stride_scale': dict(self._stride_scale),
+                'stride_scale_range': list(STRIDE_SCALE_RANGE),
                 'wiggling': self._wiggling,
                 'cycles_completed': self._cycles_completed,
                 'last_cycle_name': self._last_cycle_name,
@@ -151,12 +173,46 @@ class Driver:
         lo, hi = BIAS_RANGE_MM
         return max(lo, min(hi, float(value)))
 
-    def update_sticks(self, left_y=None, right_y=None):
+    def update_sticks(self, left_x=None, left_y=None, right_x=None, right_y=None):
         with self._lock:
+            if left_x is not None:
+                self._left_x = self._clamp_axis(left_x, 'left_x')
             if left_y is not None:
                 self._left_y = self._clamp_axis(left_y, 'left_y')
+            if right_x is not None:
+                self._right_x = self._clamp_axis(right_x, 'right_x')
             if right_y is not None:
                 self._right_y = self._clamp_axis(right_y, 'right_y')
+
+    def update_tuning(self, speed=None, lift_mm=None, stride_scale=None):
+        """Walktester-matching knobs: speed multiplier, foot lift, per-leg
+        stride scale (trot only). Live-tunable; takes effect on the next
+        planned cycle."""
+        with self._lock:
+            if speed is not None:
+                lo, hi = SPEED_RANGE
+                if (isinstance(speed, bool) or not isinstance(speed, (int, float))
+                        or not math.isfinite(speed) or not lo <= speed <= hi):
+                    raise ValueError('speed must be between %g and %g' % (lo, hi))
+                self._speed = float(speed)
+            if lift_mm is not None:
+                lo, hi = planner.LIFT_RANGE_MM
+                if (isinstance(lift_mm, bool) or not isinstance(lift_mm, (int, float))
+                        or not math.isfinite(lift_mm) or not lo <= lift_mm <= hi):
+                    raise ValueError('lift_mm must be between %g and %g' % (lo, hi))
+                self._lift_mm = float(lift_mm)
+            if stride_scale is not None:
+                if not isinstance(stride_scale, dict):
+                    raise ValueError('stride_scale must be an object keyed by leg')
+                lo, hi = STRIDE_SCALE_RANGE
+                for leg, value in stride_scale.items():
+                    if leg not in self._stride_scale:
+                        raise ValueError('unknown leg in stride_scale: %r' % leg)
+                    if (isinstance(value, bool) or not isinstance(value, (int, float))
+                            or not math.isfinite(value) or not lo <= value <= hi):
+                        raise ValueError('stride_scale[%s] must be between %g and %g'
+                                         % (leg, lo, hi))
+                    self._stride_scale[leg] = float(value)
 
     def update_bias(self, front=None, back=None):
         with self._lock:
@@ -250,17 +306,24 @@ class Driver:
 
     def _snapshot(self):
         with self._lock:
-            return (self._left_y, self._right_y, self._gait,
-                    self._front_bias, self._back_bias, self._wiggle_requested,
-                    self._spot_scale)
+            return {
+                'left_x': self._left_x, 'left_y': self._left_y,
+                'right_x': self._right_x, 'right_y': self._right_y,
+                'gait': self._gait,
+                'front_bias': self._front_bias, 'back_bias': self._back_bias,
+                'wiggle': self._wiggle_requested,
+                'spot_scale': self._spot_scale,
+                'speed': self._speed, 'lift_mm': self._lift_mm,
+                'stride_scale': dict(self._stride_scale),
+            }
 
     def _driver_loop(self, stop_event):
         try:
             while not stop_event.is_set():
                 if self._heartbeat_expired():
                     break
-                left_y, right_y, gait, _, _, wiggle, spot_scale = self._snapshot()
-                if wiggle:
+                snap = self._snapshot()
+                if snap['wiggle']:
                     with self._lock:
                         self._wiggle_requested = False
                         self._wiggling = True
@@ -273,8 +336,8 @@ class Driver:
                         with self._lock:
                             self._wiggling = False
                     continue
-                stride_left = self._stick_to_stride(left_y)
-                stride_right = self._stick_to_stride(right_y)
+                gait = snap['gait']
+                stride_left, stride_right = self._sticks_to_strides(gait, snap)
                 if abs(stride_left) < 0.5 and abs(stride_right) < 0.5:
                     try:
                         self._apply_frame(self._biased_hold_frame())
@@ -287,13 +350,16 @@ class Driver:
                 try:
                     if gait == 'spot':
                         cycle = self._spot_plan(stride_left, stride_right,
-                                                FIXED_SPEED, spot_scale)
+                                                snap['speed'], snap['spot_scale'])
                     else:
                         kwargs = dict(stride_left_mm=stride_left,
                                       stride_right_mm=stride_right,
-                                      speed=FIXED_SPEED, lift_mm=FIXED_LIFT_MM)
-                        cycle = (planner.trot_cycle(**kwargs) if gait == 'trot'
-                                 else planner.arcing_cycle(**kwargs))
+                                      speed=snap['speed'], lift_mm=snap['lift_mm'])
+                        if gait == 'trot':
+                            cycle = planner.trot_cycle(stride_scale=snap['stride_scale'],
+                                                       **kwargs)
+                        else:
+                            cycle = planner.arcing_cycle(**kwargs)
                 except planner.PlanError as error:
                     with self._lock:
                         self._last_plan_error = str(error)
@@ -329,6 +395,32 @@ class Driver:
         # Rescale the live range so the dead zone doesn't create a dead step.
         scaled = (magnitude - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)
         return math.copysign(scaled * STRIDE_MAX_MM, axis_value)
+
+    def _stick_axis(self, axis_value):
+        """Dead-zoned, rescaled axis value in -1..+1 (unit-free)."""
+        magnitude = abs(axis_value)
+        if magnitude < STICK_DEADZONE:
+            return 0.0
+        scaled = (magnitude - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)
+        return math.copysign(scaled, axis_value)
+
+    def _sticks_to_strides(self, gait, snap):
+        """Gait-dependent joystick mapping.
+
+        - spot: tank-steer. Left stick Y → left pair stride, right stick Y
+          → right pair stride. Pivoting feels like RC tank tracks.
+        - trot/crawl: classic drive. Left stick Y → forward, right stick X
+          → turn. Turn reduces the inner pair only (never amplifies the
+          outer past the forward value) — matches walktester's model and
+          keeps strides inside IK reach at max forward.
+        """
+        if gait == 'spot':
+            return (self._stick_to_stride(snap['left_y']),
+                    self._stick_to_stride(snap['right_y']))
+        fwd = self._stick_to_stride(snap['left_y'])
+        turn = self._stick_axis(snap['right_x'])
+        inner = fwd * (1.0 - abs(turn))
+        return (inner, fwd) if turn >= 0 else (fwd, inner)
 
     def _biased_hold_frame(self):
         """Reference pose with each pair's toe z offset by its bias slider."""
@@ -469,7 +561,19 @@ def create_app(bus):
     @app.post('/sticks')
     def _sticks():
         data = request.get_json(silent=True) or {}
-        driver.update_sticks(left_y=data.get('left_y'), right_y=data.get('right_y'))
+        driver.update_sticks(
+            left_x=data.get('left_x'), left_y=data.get('left_y'),
+            right_x=data.get('right_x'), right_y=data.get('right_y'))
+        return jsonify(driver.state())
+
+    @app.post('/control')
+    def _control():
+        """Walktester-matching tuning: speed, lift_mm, stride_scale."""
+        data = request.get_json(silent=True) or {}
+        driver.update_tuning(
+            speed=data.get('speed'),
+            lift_mm=data.get('lift_mm'),
+            stride_scale=data.get('stride_scale'))
         return jsonify(driver.state())
 
     @app.post('/bias')
@@ -591,6 +695,15 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
 .bias .val{font-size:12px;color:#edf2fa;font-variant-numeric:tabular-nums}
 .sticklabels{display:flex;justify-content:space-around;width:100%;color:#9fb1ce;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;margin-top:2px}
 #status{font-size:11px;color:#fde68a;min-height:1.2em}
+.settings-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px;overflow:auto}
+.settings-modal{background:#1c293c;border:1px solid #34455d;border-radius:14px;padding:18px 22px;max-width:420px;width:100%;max-height:90vh;overflow:auto}
+.settings-modal h3{margin:0 0 10px;display:flex;align-items:center;justify-content:space-between}
+.settings-modal h4{margin:14px 0 4px;font-size:13px;color:#9fb1ce;text-transform:uppercase;letter-spacing:1.2px}
+.settings-modal label{display:block;margin:10px 0 2px;font-size:13px;color:#bac8da}
+.settings-modal label span{float:right;color:#edf2fa;font-variant-numeric:tabular-nums}
+.settings-modal input[type=range]{width:100%;accent-color:#60a5fa}
+.settings-modal .hint{color:#8ea0bd;font-size:12px}
+.x-close{background:transparent !important;color:#9fb1ce;font-size:24px;padding:0 !important;line-height:1;cursor:pointer;border:0}
 </style>
 
 <div class="rotate-hint"><div><strong>Rotate to landscape</strong><br><br>Controller is designed for landscape phones.</div></div>
@@ -608,12 +721,13 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
     <button id="start" type="button">Start</button>
     <button id="stop" class="stop" type="button" disabled>Stop</button>
     <button id="release" class="release" type="button">Release</button>
+    <button id="settings-btn" type="button" title="Settings" aria-label="Settings" style="background:#1e2b47;padding:8px 10px">⚙</button>
     <button id="fullscreen" type="button" title="Fullscreen" aria-label="Fullscreen" style="background:#1e2b47;padding:8px 10px">⛶</button>
   </div>
 
   <div class="main">
     <div class="column">
-      <div class="stick-label">left pair</div>
+      <div class="stick-label" id="left-label">forward</div>
       <div class="stickbox" id="stick-left">
         <div class="stick-base"></div>
         <div class="stick-thumb"></div>
@@ -639,12 +753,38 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
     </div>
 
     <div class="column">
-      <div class="stick-label">right pair</div>
+      <div class="stick-label" id="right-label">turn</div>
       <div class="stickbox" id="stick-right">
         <div class="stick-base"></div>
         <div class="stick-thumb"></div>
       </div>
     </div>
+  </div>
+</div>
+
+<div class="settings-overlay" id="settings-overlay" hidden>
+  <div class="settings-modal">
+    <h3>Trot settings <button class="x-close" id="close-settings" aria-label="Close">×</button></h3>
+    <p class="hint">Same knobs walktester exposes. Takes effect on the next cycle.</p>
+    <label>Speed × <span id="s-speed-val">1.5</span>
+      <input id="s-speed" type="range" min="0.5" max="3" step="0.1" value="1.5">
+    </label>
+    <label>Foot lift (mm) <span id="s-lift-val">20</span>
+      <input id="s-lift" type="range" min="1" max="40" step="1" value="20">
+    </label>
+    <h4>Per-leg trot stride scale <span class="hint">(trot only)</span></h4>
+    <label>Front-left × <span id="s-fl-val">1.00</span>
+      <input id="s-fl" type="range" min="0.5" max="2" step="0.05" value="1" data-leg="front-left">
+    </label>
+    <label>Front-right × <span id="s-fr-val">1.00</span>
+      <input id="s-fr" type="range" min="0.5" max="2" step="0.05" value="1" data-leg="front-right">
+    </label>
+    <label>Back-left × <span id="s-bl-val">1.00</span>
+      <input id="s-bl" type="range" min="0.5" max="2" step="0.05" value="1" data-leg="back-left">
+    </label>
+    <label>Back-right × <span id="s-br-val">1.00</span>
+      <input id="s-br" type="range" min="0.5" max="2" step="0.05" value="1" data-leg="back-right">
+    </label>
   </div>
 </div>
 
@@ -685,23 +825,28 @@ async function get(path){
 function makeStick(boxId, onChange){
   const box=document.getElementById(boxId);
   const thumb=box.querySelector('.stick-thumb');
-  let active=null;
-  let y=0;
-  function setThumb(frac){
-    y=Math.max(-1,Math.min(1,frac));
-    const px=(-y)*0.4*box.clientWidth; // y=+1 pushes thumb UP (negative pixel offset)
-    thumb.style.transform=`translate(-50%,calc(-50% + ${-px}px))`;
-    onChange(y);
+  let active=null, x=0, y=0, mode='y'; // 'y' (vertical only), 'x' (horizontal only), 'xy' (both).
+  function setThumb(fx, fy, released){
+    if(mode==='y') fx=0;
+    if(mode==='x') fy=0;
+    x=Math.max(-1,Math.min(1,fx));
+    y=Math.max(-1,Math.min(1,fy));
+    const r=box.clientWidth*0.4;
+    const px=x*r;
+    const py=-y*r; // y=+1 pushes thumb UP → negative pixel offset
+    thumb.style.transform=`translate(calc(-50% + ${px}px),calc(-50% + ${py}px))`;
+    onChange(x, y, !!released);
   }
   function setFromEvent(ev){
     const rect=box.getBoundingClientRect();
+    const dx=ev.clientX - (rect.left+rect.width/2);
     const dy=ev.clientY - (rect.top+rect.height/2);
-    const r=rect.height/2;
-    setThumb(-dy/r);
+    const r=rect.width/2;
+    setThumb(dx/r, -dy/r, false);
   }
   box.addEventListener('pointerdown',ev=>{
     active=ev.pointerId;
-    box.setPointerCapture(active);
+    try{box.setPointerCapture(active);}catch(_){}
     setFromEvent(ev);
   });
   box.addEventListener('pointermove',ev=>{
@@ -709,27 +854,54 @@ function makeStick(boxId, onChange){
     setFromEvent(ev);
   });
   function release(ev){
-    if(active!=null && ev.pointerId!==active) return;
+    if(active!=null && ev && ev.pointerId!==active) return;
     try{box.releasePointerCapture(active);}catch(_){}
     active=null;
-    setThumb(0);
+    setThumb(0, 0, true); // force an immediate zero POST so the Pi stops.
   }
   box.addEventListener('pointerup',release);
   box.addEventListener('pointercancel',release);
   box.addEventListener('pointerleave',ev=>{if(active!=null)release(ev);});
-  return ()=>y;
+  // If the page/tab loses focus (phone call, app switch), zero the stick too.
+  window.addEventListener('blur',()=>{if(active!=null)release(null);});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden&&active!=null)release(null);});
+  return {
+    setMode(m){ mode = m; setThumb(0, 0, true); }
+  };
 }
 
-let leftY=0, rightY=0;
-function schedule(){
-  const now=performance.now();
-  if(now-lastStickSend<STICK_SEND_MS) return;
-  lastStickSend=now;
+let leftX=0, leftY=0, rightX=0, rightY=0;
+let stickPending=null;
+function sendSticks(){
+  if(stickPending){clearTimeout(stickPending);stickPending=null;}
+  lastStickSend=performance.now();
   if(!running) return;
-  post('/sticks',{left_y:leftY,right_y:rightY}).then(render).catch(e=>setStatus('control: '+e.message));
+  post('/sticks',{left_x:leftX,left_y:leftY,right_x:rightX,right_y:rightY}).then(render).catch(e=>setStatus('control: '+e.message));
 }
-const readLeft=makeStick('stick-left',v=>{leftY=v;schedule();});
-const readRight=makeStick('stick-right',v=>{rightY=v;schedule();});
+function schedule(force){
+  const now=performance.now();
+  const gap=STICK_SEND_MS-(now-lastStickSend);
+  if(force||gap<=0){sendSticks();}
+  else if(!stickPending){
+    // Trailing-edge send so the final value (release → 0) is never dropped.
+    stickPending=setTimeout(()=>{stickPending=null;sendSticks();},gap);
+  }
+}
+const leftStick=makeStick('stick-left',(x,y,released)=>{leftX=x;leftY=y;schedule(released);});
+const rightStick=makeStick('stick-right',(x,y,released)=>{rightX=x;rightY=y;schedule(released);});
+
+const leftLabel=document.getElementById('left-label');
+const rightLabel=document.getElementById('right-label');
+function applyStickModes(activeGait){
+  if(activeGait==='spot'){
+    leftStick.setMode('y');  rightStick.setMode('y');
+    leftLabel.textContent='left pair'; rightLabel.textContent='right pair';
+  }else{
+    leftStick.setMode('y');  rightStick.setMode('x');
+    leftLabel.textContent='forward'; rightLabel.textContent='turn';
+  }
+}
+applyStickModes('trot');
 
 // ---------- Bias ----------
 function pushBias(){
@@ -753,6 +925,7 @@ for(const btn of gaitToggle.querySelectorAll('button')){
     gait=btn.dataset.gait;
     for(const b of gaitToggle.querySelectorAll('button')) b.classList.toggle('on',b===btn);
     spotScaleWrap.hidden=(gait!=='spot');
+    applyStickModes(gait);
   });
 }
 
@@ -790,6 +963,10 @@ function render(s){
     spotScaleEl.value=s.spot_scale;
     spotScaleVal.textContent='×'+Number(s.spot_scale).toFixed(2);
   }
+  applyStickModes(activeGait);
+  // Keep the settings sliders mirroring server-side tuning so a page refresh
+  // or multi-client session doesn't lose the operator's values.
+  refreshSettings(s);
 }
 
 startBtn.addEventListener('click',async()=>{
@@ -812,6 +989,52 @@ wiggleBtn.addEventListener('click',async()=>{
   try{render(await post('/wiggle',null));setStatus('Wiggling…');}
   catch(e){setStatus('wiggle: '+e.message);}
 });
+
+// ---------- Settings modal ----------
+const settingsBtn=document.getElementById('settings-btn');
+const settingsOverlay=document.getElementById('settings-overlay');
+const closeSettingsBtn=document.getElementById('close-settings');
+const sSpeed=document.getElementById('s-speed');
+const sLift=document.getElementById('s-lift');
+const sSpeedVal=document.getElementById('s-speed-val');
+const sLiftVal=document.getElementById('s-lift-val');
+const strideLegs={'front-left':['s-fl','s-fl-val'],'front-right':['s-fr','s-fr-val'],'back-left':['s-bl','s-bl-val'],'back-right':['s-br','s-br-val']};
+
+settingsBtn.addEventListener('click',()=>{settingsOverlay.hidden=false;});
+closeSettingsBtn.addEventListener('click',()=>{settingsOverlay.hidden=true;});
+settingsOverlay.addEventListener('click',ev=>{if(ev.target===settingsOverlay)settingsOverlay.hidden=true;});
+
+function pushTuning(body){
+  post('/control',body).then(render).catch(e=>setStatus('settings: '+e.message));
+}
+sSpeed.addEventListener('input',()=>{sSpeedVal.textContent=Number(sSpeed.value).toFixed(1);});
+sLift .addEventListener('input',()=>{sLiftVal .textContent=sLift.value;});
+sSpeed.addEventListener('change',()=>pushTuning({speed:Number(sSpeed.value)}));
+sLift .addEventListener('change',()=>pushTuning({lift_mm:Number(sLift.value)}));
+for(const [leg,[id,vid]] of Object.entries(strideLegs)){
+  const el=document.getElementById(id);
+  const vl=document.getElementById(vid);
+  el.addEventListener('input',()=>{vl.textContent=Number(el.value).toFixed(2);});
+  el.addEventListener('change',()=>pushTuning({stride_scale:{[leg]:Number(el.value)}}));
+}
+function refreshSettings(s){
+  if(s.speed!=null&&document.activeElement!==sSpeed){
+    sSpeed.value=s.speed; sSpeedVal.textContent=Number(s.speed).toFixed(1);
+  }
+  if(s.lift_mm!=null&&document.activeElement!==sLift){
+    sLift.value=s.lift_mm; sLiftVal.textContent=s.lift_mm;
+  }
+  if(s.stride_scale){
+    for(const [leg,[id,vid]] of Object.entries(strideLegs)){
+      const el=document.getElementById(id);
+      if(!el) continue;
+      const v=s.stride_scale[leg];
+      if(v!=null&&document.activeElement!==el){
+        el.value=v; document.getElementById(vid).textContent=Number(v).toFixed(2);
+      }
+    }
+  }
+}
 
 const fsBtn=document.getElementById('fullscreen');
 fsBtn.addEventListener('click',()=>{
