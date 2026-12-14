@@ -21,7 +21,7 @@ def rig(monkeypatch):
 
 
 def arm(d, post, gait='trot'):
-    return post('arm', gait=gait, generation=d.generation, stride=26,
+    return post('arm', gait=gait, generation=d.generation, stride=55,
                 lift=8 if gait == 'trot' else 9, period=.8 if gait == 'trot' else 2)
 
 
@@ -55,6 +55,15 @@ def test_phone(rig, gait):
     advance(40)
     assert d.positions == d.rest and not d.owner and d.state == 'Link lost'
     assert post('drive', token=token, seq=17, forward=1, turn=0).status_code == 409
+
+
+def test_stride_limit(rig):
+    d, client, post, advance = rig
+    assert b'id="stride" type="range" min="4" max="55" value="12"' in client.get('/').data
+    assert post('arm', generation=d.generation, gait='trot', stride=55.1,
+                lift=6, period=1).status_code == 409
+    advance()
+    assert not d.bus.calls
 
 
 def test_stop_release_and_stale(rig):

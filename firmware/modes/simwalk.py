@@ -63,7 +63,7 @@ def preflight(data):
     gait = data.get('gait')
     if gait not in ('trot', 'crawl'):
         raise ValueError('Select trot or crawl')
-    settings = (gait, number(data, 'stride', 4, 26), number(data, 'lift', 2, 10),
+    settings = (gait, number(data, 'stride', 4, 55), number(data, 'lift', 2, 10),
                 number(data, 'period', .8 if gait == 'trot' else 2, 3))
     # Sample both directions and the stationary inside pair. Live frames
     # are checked again by leg_command, including the current channel trims.
@@ -279,7 +279,7 @@ small{color:#abc0c8;display:block;margin:10px 0}
 <div class="row"><button id="stop">STOP</button><button id="release">Release servos</button></div>
 <small>Stop holds stand. Release cuts holding torque and the robot may drop. Support it first.</small>
 <fieldset id="tuning">
-<label>Stride<input id="stride" type="range" min="4" max="26" value="12"><output></output></label>
+<label>Stride<input id="stride" type="range" min="4" max="55" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>
 <label>Cycle<input id="period" type="range" min=".8" max="3" step=".1" value="1.2"><output></output></label>
 </fieldset>
