@@ -510,6 +510,33 @@ def create_app(bus):
     def _index():
         return Response(_PAGE, mimetype='text/html')
 
+    @app.get('/manifest.json')
+    def _manifest():
+        return jsonify({
+            'name': 'BRICQ Controller',
+            'short_name': 'BRICQ',
+            'display': 'fullscreen',
+            'orientation': 'landscape',
+            'start_url': '/',
+            'scope': '/',
+            'background_color': '#0b1220',
+            'theme_color': '#0b1220',
+            # Inline SVG data-URI icon so no extra files to deploy.
+            'icons': [{
+                'src': ('data:image/svg+xml;utf8,'
+                        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
+                        '<rect width="192" height="192" rx="36" fill="%230b1220"/>'
+                        '<circle cx="64" cy="112" r="28" fill="%232563eb"/>'
+                        '<circle cx="128" cy="112" r="28" fill="%232563eb"/>'
+                        '<text x="96" y="68" font-size="40" font-family="system-ui"'
+                        ' font-weight="700" fill="%23edf2fa" text-anchor="middle">BRICQ</text>'
+                        '</svg>'),
+                'sizes': '192x192',
+                'type': 'image/svg+xml',
+                'purpose': 'any',
+            }],
+        })
+
     return app
 
 
@@ -523,11 +550,14 @@ _PAGE = r'''<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#0b1220">
+<link rel="manifest" href="/manifest.json">
 <title>BRICQ controller</title>
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
-html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#0b1220;color:#edf2fa;font:14px/1.3 system-ui,sans-serif;touch-action:none}
+html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;background:#0b1220;color:#edf2fa;font:14px/1.3 system-ui,sans-serif;touch-action:none;overscroll-behavior:none}
 .rotate-hint{display:none;position:fixed;inset:0;background:#0b1220;padding:30px;text-align:center}
 .rotate-hint strong{font-size:22px}
 @media (orientation:portrait){.rotate-hint{display:flex;align-items:center;justify-content:center}}
@@ -578,6 +608,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#0b1220;colo
     <button id="start" type="button">Start</button>
     <button id="stop" class="stop" type="button" disabled>Stop</button>
     <button id="release" class="release" type="button">Release</button>
+    <button id="fullscreen" type="button" title="Fullscreen" aria-label="Fullscreen" style="background:#1e2b47;padding:8px 10px">⛶</button>
   </div>
 
   <div class="main">
@@ -780,6 +811,26 @@ releaseBtn.addEventListener('click',async()=>{
 wiggleBtn.addEventListener('click',async()=>{
   try{render(await post('/wiggle',null));setStatus('Wiggling…');}
   catch(e){setStatus('wiggle: '+e.message);}
+});
+
+const fsBtn=document.getElementById('fullscreen');
+fsBtn.addEventListener('click',()=>{
+  const inFs=document.fullscreenElement||document.webkitFullscreenElement;
+  const target=document.documentElement;
+  if(inFs){
+    (document.exitFullscreen||document.webkitExitFullscreen).call(document);
+  }else{
+    const req=target.requestFullscreen||target.webkitRequestFullscreen;
+    if(req){
+      req.call(target).then(()=>{
+        if(screen.orientation&&screen.orientation.lock){
+          screen.orientation.lock('landscape').catch(()=>{});
+        }
+      }).catch(e=>setStatus('fullscreen blocked: '+e.message));
+    }else{
+      setStatus('Browser does not support fullscreen. Try "Add to Home Screen".');
+    }
+  }
 });
 
 setInterval(async()=>{try{render(await get('/state'));}catch(_){}},800);
