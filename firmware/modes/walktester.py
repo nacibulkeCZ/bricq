@@ -382,7 +382,7 @@ _PAGE = r'''<!doctype html>
 <label for="speed">Speed × <span id="speed-val">1.0</span></label>
 <input id="speed" type="range" min="0.5" max="3.0" step="0.1" value="1.0">
 <label for="lift">Foot lift (mm) <span id="lift-val">10</span></label>
-<input id="lift" type="range" min="1" max="30" step="1" value="10">
+<input id="lift" type="range" min="1" max="40" step="1" value="10">
 <p>Lower foot lift if a knee reaches its limit. Check that the feet still clear the ground.</p>
 <button id="start-btn" type="button">Start walking</button>
 <button id="stop-btn" class="stop" type="button" disabled>Stop</button>
