@@ -246,6 +246,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     thread.start()
     print('Simwalk | http://bricq.local:5000 | USB http://10.12.194.1:5000', flush=True)
+    music.announce(app.config['PLAYER_CODE'])
     try:
         app.run(host='0.0.0.0', port=5000, threaded=True, debug=False)
     finally:
@@ -295,6 +296,7 @@ small{color:#abc0c8;display:block;margin:10px 0}
 <div class="row"><select id="songs" aria-label="Song"><option value="">No songs</option></select>
 <button id="play" disabled>Play</button><button id="silence">Stop song</button></div>
 <small id="now" role="status"></small>
+<a href="/player" target="_blank" rel="noopener" style="color:#8ae5cd">Open music library &amp; volume</a>
 <fieldset id="tuning">
 <label>Stride<input id="stride" type="range" min="4" max="65" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>

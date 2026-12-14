@@ -13,6 +13,26 @@ From the updated repository in Windows PowerShell, run each command separately. 
 
 ## Music commands
 
+Run `bricq music web` in Windows PowerShell to open the player automatically.
+Leave that window open during standalone playback. From a Pi terminal the same
+command prints a link. On a phone connected to the same network, open
+[Music](http://bricq.local:5000/player) and enter the code shown in the terminal.
+USB users can use [the USB address](http://10.12.194.1:5000/player).
+The code changes each time the server starts. Keep the link private and use
+this HTTP service only on a trusted network.
+
+To walk and play music together, start `bricq simwalk` first. Use its music
+library link or run `bricq music web` from Windows to open the existing player.
+If you started standalone music first, close it with Ctrl+C before starting
+Simwalk. Switching away from the driving page stops motion.
+
+Use the volume slider during playback. The Pi saves the level for the next
+song and the next session. Mute is temporary. Select a song to play, then
+pause, resume, seek, skip or stop. Drop files or choose Upload to transfer
+one or more local songs up to 64 MiB each. The web page rejects duplicate
+names. The down arrow downloads a copy from the Pi. The bin permanently
+removes the selected file after confirmation.
+
 | Windows command | What happens |
 |---|---|
 | `bricq music` | Pick a file, upload it and play it |

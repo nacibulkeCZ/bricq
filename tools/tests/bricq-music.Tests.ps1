@@ -18,6 +18,23 @@ Describe 'BRICQ music' {
             $Program -eq 'ssh' -and $Arguments[-1] -match '--receive .* upload$' -and $Arguments[-1] -notmatch 'dance'
         }
     }
+    It 'uses the USB address for the browser when available' {
+        Mock Test-BricqUsb { return $true }
+        Mock Open-BricqPlayer {}
+        Invoke-BricqMusic -Action web
+        Should -Invoke Open-BricqPlayer -Times 1 -ParameterFilter { $Address -eq '10.12.194.1' }
+        Should -Invoke Invoke-MusicTransport -Times 0
+    }
+    It 'opens the Wi-Fi URL announced by the Pi once' {
+        Mock ssh {
+            $global:LASTEXITCODE = 0
+            'Music page: http://bricq.local:5000/player#0123456789'
+            'Music page: http://bricq.local:5000/player#0123456789'
+        }
+        Mock Start-Process {}
+        Invoke-BricqMusic -Action web
+        Should -Invoke Start-Process -Times 1 -ParameterFilter { $FilePath -eq 'http://bricq.local:5000/player#0123456789' }
+    }
     It 'rejects non-audio files before transfer' {
         $song = Join-Path $TestDrive 'bad.txt'
         Set-Content -LiteralPath $song -Value 'bad'

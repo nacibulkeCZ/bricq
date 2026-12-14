@@ -1,4 +1,17 @@
-# Windows PowerShell 5.1. Use SSH for uploads. No network upload endpoint.
+# Windows PowerShell 5.1. Use SSH to launch or find the paired music page.
+function Open-BricqPlayer {
+    param([string[]]$Transport, [string]$Address)
+    $opened = $false
+    & ssh @Transport -tt bricq 'bricq music web' | ForEach-Object {
+        $line = $_.Trim()
+        Write-Host $line
+        if (-not $opened -and $line -match '^Music page: http://bricq\.local:5000/player#([a-f0-9]{10})$') {
+            $opened = $true
+            Start-Process -FilePath ("http://{0}:5000/player#{1}" -f $Address, $Matches[1])
+        }
+    }
+    if ($LASTEXITCODE -ne 0 -and -not $opened) { throw 'Music page did not start. Check the Pi connection and firmware.' }
+}
 function Invoke-MusicTransport {
     param([string]$Program, [string[]]$Arguments)
     & $Program @Arguments
@@ -8,7 +21,15 @@ function Invoke-MusicTransport {
 function Invoke-BricqMusic {
     param([string]$Action='on', [string]$Song, [string]$UsbAddress='10.12.194.1')
     $transport = @('-4')
-    if (Test-BricqUsb -UsbAddress $UsbAddress) { $transport += @('-o',"HostName=$UsbAddress") }
+    $address = 'bricq.local'
+    if (Test-BricqUsb -UsbAddress $UsbAddress) {
+        $transport += @('-o',"HostName=$UsbAddress")
+        $address = $UsbAddress
+    }
+    if ($Action -eq 'web') {
+        Open-BricqPlayer -Transport $transport -Address $address
+        return
+    }
     if ($Action -eq 'setup') {
         $admin = 'stepanek@bricq.local'
         if ($Song) {

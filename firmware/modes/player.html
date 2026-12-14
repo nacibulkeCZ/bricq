@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101416"><title>BRICQ Music</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101416;color:#f5f6ef;font:15px system-ui,sans-serif;--mint:#a1f5c5;--dim:#a4b0b0;--edge:#30393c;color-scheme:dark}
+main{width:min(980px,94%);margin:auto;padding-bottom:50px}
+header,.row,.transport,.track,footer{display:flex;align-items:center;gap:12px}
+header{height:84px;font-size:19px;letter-spacing:-.7px}b{font-weight:850}header span{font-weight:400;color:var(--dim)}
+header svg{color:var(--mint)}#lamp{margin-left:auto;font-size:12px;letter-spacing:0;color:var(--mint)}
+.grid{display:grid;grid-template-columns: minmax(0, .95fr) minmax(0,1.05fr);gap:18px}
+section,form{background:#191f22;border:1px solid var(--edge);border-radius:24px;padding:24px;min-width:0}
+form{max-width:440px;margin:6vh auto}p,small,footer{color:var(--dim);line-height:1.55}
+h1,h2,p{margin:0 0 12px}h1{font-size:23px;letter-spacing:-.7px;overflow-wrap:anywhere;line-height:1.22}
+h2{font-size:20px;letter-spacing:-.5px;margin:0}
+button,input{font:inherit}button{border:none;cursor:pointer;background:#293235;color:inherit;min-height:44px;padding:0 14px;border-radius:13px;font-weight:650;touch-action:manipulation}
+button:hover{filter:brightness(1.16)}button:active{transform:scale(.97)}button:disabled{opacity:.42;cursor:default}
+.primary{color:#08291d;background:var(--mint)}.icon{display:grid;place-items:center;min-width:40px;padding:0;background:none}
+svg{width:21px;height:21px;fill:currentColor}button:focus-visible,input:focus-visible{outline:2px solid var(--mint)}
+input[type=text],input[type=search]{border:1px solid #384245;border-radius:12px;min-height:44px;background:#111719;color:inherit;padding:0 12px;width:100%;min-width:0}
+#cover{height:225px;border-radius:15px;position:relative;overflow:hidden;background:radial-gradient(ellipse at 12% 100%,#e0ffa6,transparent 58%),linear-gradient(125deg,#a1f5c5,#4f979c 60%,#315374);display:grid;place-items:center;margin-bottom:20px}
+#disc{width:202px;aspect-ratio:1;border-radius:50%;box-shadow:6px 12px 24px #09233088;display:grid;place-items:center;background:repeating-radial-gradient(#0000 0 2px,#ffffff15 3px 3.5px),conic-gradient(#101219,#434c51,#0c0d0e,#181e25,#50585e,#12151c,#101219);animation:spin 6s linear infinite paused}
+#disc:before{content:"";width:34%;aspect-ratio:1;border-radius:50%;background:radial-gradient(#121415 7%,transparent 8%),linear-gradient(40deg,#fb855a 48%,#ffb692 49%)}
+@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){#disc{animation:none}}
+#state{font-size:11px;color:var(--mint);letter-spacing:2px;text-transform:uppercase;font-weight:bold;margin-bottom:7px}
+input[type=range]{margin:0;accent-color:var(--mint);width:100%;min-width:0;height:32px;cursor:pointer}
+.time{display:flex;justify-content:space-between;font-size:12px;color:var(--dim);font-variant-numeric:tabular-nums}
+.transport{justify-content:center;gap:17px;margin:12px 0 20px}
+#toggle{width:62px;height:62px;border-radius:100%;display:grid;place-items:center}
+#toggle svg{width:30px;height:30px}#level{min-width:43px;text-align:right;font-size:14px}
+#mute{min-width:78px;font-size:13px}.spread{justify-content:space-between}
+#search{margin:16px 0 8px}#list{max-height:420px;overflow:auto}
+.track{border-bottom:1px solid var(--edge);gap:1px;padding:7px 0}
+.track>button:first-child{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left;background:none;padding:0;font-size:14px}
+.track span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track i{font-style:normal;color:var(--dim);min-width:28px;font-size:12px;text-align:center}
+.active span,.active i{color:var(--mint)}.delete{color:#c7a6a4}
+footer{justify-content:space-between;margin-top:12px;font-size:13px}#note{overflow-wrap:anywhere;color:#f8cc94}
+#library.drag{outline:2px dashed var(--mint)}[hidden]{display:none!important}
+@media(max-width:700px){.grid{grid-template-columns:1fr;gap:12px}header{height:58px}section{padding:16px}#cover{height:130px;margin-bottom:12px}#disc{width:116px}h1{font-size:20px;margin-bottom:2px}.transport{margin:6px 0 10px;gap:10px}#toggle{width:54px;height:54px}#list{max-height:none}}
+</style></head>
+<body><main>
+<header><svg viewBox="0 0 24 24"><path d="M1 8h3v8H1zm5-5h3v18H6zm5 3h3v12h-3zm5-5h3v22h-3zm5 8h3v6h-3z"/></svg><b>BRICQ <span>Music</span></b><span id="lamp">Connecting</span></header>
+<form id="lock"><h1>Pair with BRICQ</h1><p>Enter the code printed in the terminal when you start Music or Simwalk.</p>
+<div class="row"><input id="pin" type="text" aria-label="Pairing code" placeholder="Pairing code" maxlength="10" autocomplete="off" required><button class="primary">Pair</button></div></form>
+<div id="panel" class="grid" hidden>
+<section>
+<div id="cover"><div id="disc"></div></div>
+<div id="state">Ready</div><h1 id="title">Choose a song</h1>
+<input id="seek" aria-label="Seek" type="range" min="0" max="1" value="0" step="0.1">
+<div class="time"><span id="elapsed">0:00</span><span id="duration">0:00</span></div>
+<div class="transport">
+<button id="prev" class="icon" aria-label="Previous song"></button>
+<button id="toggle" class="primary" aria-label="Play"></button>
+<button id="next" class="icon" aria-label="Next song"></button>
+<button id="stop" class="icon" aria-label="Stop playback"></button>
+</div>
+<div class="row"><button id="mute">Mute</button><input id="volume" aria-label="Volume" type="range" min="0" max="100" value="30"><output id="level">30%</output></div>
+</section>
+<section id="library">
+<div class="row spread"><h2>Library <small id="count"></small></h2><button id="add" class="primary">+ Upload</button></div>
+<input type="file" id="files" accept=".wav,.mp3,.ogg,.flac,.m4a" multiple hidden>
+<input type="search" id="search" placeholder="Search songs" aria-label="Search songs">
+<div id="list"></div>
+<footer>Drop audio files here or tap Upload. Up to 64 MiB per song.</footer>
+</section></div>
+<footer><span id="note" role="status"></span></footer>
+</main><script>
+const $=id=>document.getElementById(id);
+const paths={play:'M6 3l15 9-15 9z',pause:'M5 4h5v16H5zm9 0h5v16h-5z',stop:'M5 5h14v14H5z',next:'M4 4l12 8-12 8zm13 0h3v16h-3z',prev:'M20 4L8 12l12 8zM4 4h3v16H4z',save:'M11 3h2v10l4-4 1.5 1.5L12 17l-6.5-6.5L7 9l4 4zM4 18h16v3H4z',remove:'M8 3h8v2h5v2H3V5h5zM5 9h14l-1 12H6z'};
+function icon(name){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[name]+'"/></svg>'}
+for(const id of ['next','prev','stop'])$(id).innerHTML=icon(id);
+let key=location.hash.slice(1)||sessionStorage.bricqCode||'', data={songs:[]}, selected='',lastList='',drag='',seq=0,pending=0;
+if(location.hash)history.replaceState(null,'',location.pathname);
+const notify=t=>$('note').textContent=t;
+const time=n=>Math.floor(n/60)+':'+String(Math.floor(n%60)).padStart(2,'0');
+const label=n=>n.replace(/\.[^.]+$/,'');
+async function api(url,body){
+  const headers={'X-Bricq-Code':key};
+  if(body && !(body instanceof FormData)){headers['Content-Type']='application/json';body=JSON.stringify(body)}
+  const r=await fetch(url,{headers,method:body?'POST':'GET',body,cache:'no-store'});
+  if(r.status===403){key='';delete sessionStorage.bricqCode;$('panel').hidden=true;$('lock').hidden=false;$('lamp').textContent='Pair to connect';throw Error('Check the code in the terminal.')}
+  if(!r.ok)throw Error(r.status===413?'File too large':(await r.json().catch(()=>({}))).error||'Request failed');
+  return r;
+}
+function render(s){
+  data=s;sessionStorage.bricqCode=key;
+  $('panel').hidden=false;$('lock').hidden=true;$('lamp').textContent='● Connected';
+  const live=s.playing && !s.paused;
+  selected=s.playing||(s.songs.includes(selected)?selected:s.songs[0]||'');
+  $('title').textContent=selected?label(selected):'Upload a song';
+  $('state').textContent=s.error||(!s.playing?'Ready':live?'Now playing':'Paused');
+  $('disc').style.animationPlayState=live?'running':'paused';
+  $('toggle').innerHTML=icon(live?'pause':'play');
+  $('toggle').setAttribute('aria-label',live?'Pause':'Play');
+  for(const id of ['prev','next','toggle'])$(id).disabled=!selected;
+  $('stop').disabled=!s.playing;
+  $('mute').textContent=s.muted?'Unmute':'Mute';
+  if(drag!=='volume'){$('volume').value=s.volume;$('level').value=s.volume+'%'}
+  if(drag!=='seek'){
+    $('seek').disabled=!s.duration;$('seek').max=s.duration||1;$('seek').value=s.position;
+    $('elapsed').textContent=time(s.position);$('duration').textContent=time(s.duration);
+  }
+  const sig=JSON.stringify([s.songs,s.playing,s.paused]);
+  if(sig!==lastList){lastList=sig;library()}
+}
+function library(){
+  $('list').replaceChildren();$('count').textContent=data.songs.length;
+  data.songs.forEach((name,i)=>{
+    if(!name.toLowerCase().includes($('search').value.toLowerCase()))return;
+    const active=name===data.playing,row=document.createElement('div');
+    row.className='track'+(active?' active':'');
+    const pick=document.createElement('button'),idx=document.createElement('i'),text=document.createElement('span');
+    idx.textContent=active?(data.paused?'Ⅱ':'▶'):String(i+1).padStart(2,'0');
+    text.textContent=label(name);pick.title=name;pick.append(idx,text);
+    pick.onclick=()=>active?toggle():act('play',{name});row.append(pick);
+    for(const a of ['save','remove']){
+      const b=document.createElement('button');b.className='icon'+(a==='remove'?' delete':'');
+      b.title=(a==='save'?'Download ':'Delete ')+name;b.setAttribute('aria-label',b.title);b.innerHTML=icon(a);
+      b.onclick=()=>a==='save'?download(name):confirm('Delete '+name+' from BRICQ?')&&act('delete',{name});
+      row.append(b);
+    }
+    $('list').append(row);
+  });
+  if(!$('list').childElementCount)$('list').textContent=data.songs.length?'No matching songs':'Your songs will appear here.';
+}
+async function request(body){
+  if(!key||(!body&&pending))return;
+  const n=++seq;pending++;
+  try{const s=await (await api('/music?detail=1',body)).json();if(n===seq)render(s)}
+  catch(e){if(n===seq){notify(e.message);if(key)$('lamp').textContent='Reconnecting…'}}
+  finally{pending--}
+}
+let queue=Promise.resolve();
+function act(op,args={}){queue=queue.then(()=>request({op,...args}));return queue}
+function toggle(){if(data.playing)act('pause',{value:!data.paused});else if(selected)act('play',{name:selected})}
+$('toggle').onclick=toggle;
+$('stop').onclick=()=>act('stop');
+$('mute').onclick=()=>act('mute',{value:!data.muted});
+for(const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{
+ const a=data.songs;if(a.length)act('play',{name:a[(a.indexOf(selected)+d+a.length)%a.length]});
+};
+let timer;
+for(const id of ['volume','seek']){
+ const e=$(id);
+ e.oninput=()=>{drag=id;if(id==='volume'){
+   $('level').value=e.value+'%';clearTimeout(timer);timer=setTimeout(()=>act(id,{value:+e.value}),120)
+ }else $('elapsed').textContent=time(+e.value)};
+ e.onchange=async()=>{clearTimeout(timer);drag='';await act(id,{value:+e.value})};
+ e.onpointercancel=()=>{drag=''};
+}
+$('search').oninput=library;
+$('lock').onsubmit=e=>{e.preventDefault();key=$('pin').value.trim().toLowerCase();$('pin').value='';notify('');request()};
+async function download(name){
+ try{
+   const blob=await (await api('/player/download?name='+encodeURIComponent(name))).blob();
+   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)
+ }catch(e){notify(e.message)}
+}
+async function upload(files){
+ const errors=[];let saved=0;$('add').disabled=true;
+ for(const song of files){
+   try{
+    if(!song.size||song.size>64*1024*1024)throw Error('Select a file up to 64 MiB');
+    notify('Uploading '+song.name+'…');const f=new FormData();f.append('song',song);
+    await api('/player/upload',f);saved++;await request()
+   }catch(e){errors.push(song.name+' — '+e.message)}
+ }
+ notify('Uploaded '+saved+'. '+errors.join(' '));$('add').disabled=false;
+}
+$('add').onclick=()=>$('files').click();
+$('files').onchange=e=>{upload([...e.target.files]);e.target.value=''};
+const box=$('library');
+box.ondragover=e=>{e.preventDefault();box.classList.add('drag')};
+box.ondragleave=()=>box.classList.remove('drag');
+box.ondrop=e=>{e.preventDefault();box.classList.remove('drag');upload([...e.dataTransfer.files])};
+if(key)request();else $('lamp').textContent='Pair to connect';
+setInterval(()=>{if(!document.hidden)request()},1200);
+</script></body></html>
