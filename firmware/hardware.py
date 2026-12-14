@@ -65,6 +65,21 @@ SERVO_TRIMS = {0: 6, 2: 0, 4: 16, 6: 11, 9: -11, 11: -19, 13: -6, 15: -10}
 ANGLE_RANGE = (-90, 90)
 PULSE_WIDTH_RANGE = (500, 2500)
 
+# Controller mode tuning. Persisted alongside stand-pose calibration so the
+# operator's phone-tuned settings survive `bricq update`.
+CONTROLLER_SETTINGS = {
+    'stride_max_mm': 90.0,
+    'speed': 1.5,
+    'lift_mm': 20.0,
+    'spot_scale': 1.0,
+    'stride_scale': {
+        'front-left': 1.0,
+        'front-right': 1.0,
+        'back-left': 1.0,
+        'back-right': 1.0,
+    },
+}
+
 
 class ServoBus:
     def set_angle(self, channel, angle):
@@ -200,6 +215,53 @@ def _apply_config():
                     value = joints.get(joint)
                     if type(value) is int and LEG_OFFSET_RANGE[0] <= value <= LEG_OFFSET_RANGE[1]:
                         LEG_OFFSETS[leg][joint] = value
+    settings = config.get('controller_settings')
+    if isinstance(settings, dict):
+        for key in ('stride_max_mm', 'speed', 'lift_mm', 'spot_scale'):
+            value = settings.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                CONTROLLER_SETTINGS[key] = float(value)
+        scale = settings.get('stride_scale')
+        if isinstance(scale, dict):
+            for leg, value in scale.items():
+                if (leg in CONTROLLER_SETTINGS['stride_scale']
+                        and isinstance(value, (int, float)) and not isinstance(value, bool)):
+                    CONTROLLER_SETTINGS['stride_scale'][leg] = float(value)
+
+
+def write_controller_settings(updates):
+    """Merge partial controller settings into calibration.json atomically."""
+    if not isinstance(updates, dict):
+        raise ValueError('controller settings must be an object')
+    merged = {
+        'stride_max_mm': CONTROLLER_SETTINGS['stride_max_mm'],
+        'speed':          CONTROLLER_SETTINGS['speed'],
+        'lift_mm':        CONTROLLER_SETTINGS['lift_mm'],
+        'spot_scale':     CONTROLLER_SETTINGS['spot_scale'],
+        'stride_scale': dict(CONTROLLER_SETTINGS['stride_scale']),
+    }
+    for key in ('stride_max_mm', 'speed', 'lift_mm', 'spot_scale'):
+        if key in updates:
+            value = updates[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError('%s must be a number' % key)
+            merged[key] = float(value)
+    if 'stride_scale' in updates:
+        value = updates['stride_scale']
+        if not isinstance(value, dict):
+            raise ValueError('stride_scale must be an object')
+        for leg, v in value.items():
+            if leg not in merged['stride_scale']:
+                raise ValueError('unknown leg: %r' % leg)
+            if isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError('stride_scale[%s] must be a number' % leg)
+            merged['stride_scale'][leg] = float(v)
+    config = _load_config()
+    config['controller_settings'] = merged
+    _save_config(config)
+    for key in ('stride_max_mm', 'speed', 'lift_mm', 'spot_scale'):
+        CONTROLLER_SETTINGS[key] = merged[key]
+    CONTROLLER_SETTINGS['stride_scale'].update(merged['stride_scale'])
 
 
 def write_leg_offsets(offsets):

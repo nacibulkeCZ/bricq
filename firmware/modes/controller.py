@@ -43,9 +43,10 @@ from modes import _walklab_planner as planner  # noqa: E402
 from modes import _walklab_runner as runner  # noqa: E402
 
 
-# Stick magnitude → stride in mm. Preflight still catches infeasible combos;
-# past the thigh's kinematic wall extra stride only straightens the knee.
-STRIDE_MAX_MM = 90.0
+# Default max stride when calibration has none. Live-tunable via Settings;
+# preflight still catches infeasible combos past the thigh's kinematic wall.
+DEFAULT_STRIDE_MAX_MM = 90.0
+STRIDE_MAX_RANGE_MM = (10.0, 110.0)
 
 # Spot-style trot (IK-free, direct joint oscillation). No ground contact
 # simulation — thighs sweep sinusoidally, knees tuck during swing. Amplitude
@@ -106,12 +107,15 @@ class Driver:
         self._front_bias = 0.0
         self._back_bias = 0.0
         self._gait = 'trot'
-        self._spot_scale = 1.0
-        # Trot/crawl tuning — same knobs walktester exposes. Defaults match
-        # walktester so the robot behaves the same here as there.
-        self._speed = 1.5
-        self._lift_mm = 20.0
-        self._stride_scale = dict(planner.TROT_STRIDE_SCALE)
+        # Trot/crawl tuning — same knobs walktester exposes. Loaded from
+        # hardware.CONTROLLER_SETTINGS, which reads calibration.json on import,
+        # so the operator's phone-tuned values survive `bricq update`.
+        cs = hardware.CONTROLLER_SETTINGS
+        self._stride_max_mm = float(cs['stride_max_mm'])
+        self._speed = float(cs['speed'])
+        self._lift_mm = float(cs['lift_mm'])
+        self._spot_scale = float(cs['spot_scale'])
+        self._stride_scale = dict(cs['stride_scale'])
         self._wiggle_requested = False
         self._wiggling = False
         self._cycles_completed = 0
@@ -141,7 +145,8 @@ class Driver:
                 'front_bias_mm': self._front_bias,
                 'back_bias_mm': self._back_bias,
                 'bias_range_mm': list(BIAS_RANGE_MM),
-                'stride_max_mm': STRIDE_MAX_MM,
+                'stride_max_mm': self._stride_max_mm,
+                'stride_max_range_mm': list(STRIDE_MAX_RANGE_MM),
                 'gait': self._gait,
                 'spot_scale': self._spot_scale,
                 'spot_scale_range': list(SPOT_SCALE_RANGE),
@@ -184,23 +189,35 @@ class Driver:
             if right_y is not None:
                 self._right_y = self._clamp_axis(right_y, 'right_y')
 
-    def update_tuning(self, speed=None, lift_mm=None, stride_scale=None):
-        """Walktester-matching knobs: speed multiplier, foot lift, per-leg
-        stride scale (trot only). Live-tunable; takes effect on the next
-        planned cycle."""
+    def update_tuning(self, stride_max_mm=None, speed=None, lift_mm=None, stride_scale=None):
+        """Walktester-matching knobs: max stride (how far 100% stick travels),
+        speed multiplier, foot lift, per-leg stride scale (trot only).
+        Live-tunable; takes effect on the next planned cycle. Also persisted
+        via hardware.write_controller_settings so values survive restarts
+        and `bricq update`."""
+        persist = {}
         with self._lock:
+            if stride_max_mm is not None:
+                lo, hi = STRIDE_MAX_RANGE_MM
+                if (isinstance(stride_max_mm, bool) or not isinstance(stride_max_mm, (int, float))
+                        or not math.isfinite(stride_max_mm) or not lo <= stride_max_mm <= hi):
+                    raise ValueError('stride_max_mm must be between %g and %g' % (lo, hi))
+                self._stride_max_mm = float(stride_max_mm)
+                persist['stride_max_mm'] = self._stride_max_mm
             if speed is not None:
                 lo, hi = SPEED_RANGE
                 if (isinstance(speed, bool) or not isinstance(speed, (int, float))
                         or not math.isfinite(speed) or not lo <= speed <= hi):
                     raise ValueError('speed must be between %g and %g' % (lo, hi))
                 self._speed = float(speed)
+                persist['speed'] = self._speed
             if lift_mm is not None:
                 lo, hi = planner.LIFT_RANGE_MM
                 if (isinstance(lift_mm, bool) or not isinstance(lift_mm, (int, float))
                         or not math.isfinite(lift_mm) or not lo <= lift_mm <= hi):
                     raise ValueError('lift_mm must be between %g and %g' % (lo, hi))
                 self._lift_mm = float(lift_mm)
+                persist['lift_mm'] = self._lift_mm
             if stride_scale is not None:
                 if not isinstance(stride_scale, dict):
                     raise ValueError('stride_scale must be an object keyed by leg')
@@ -213,6 +230,12 @@ class Driver:
                         raise ValueError('stride_scale[%s] must be between %g and %g'
                                          % (leg, lo, hi))
                     self._stride_scale[leg] = float(value)
+                persist['stride_scale'] = dict(self._stride_scale)
+        if persist:
+            try:
+                hardware.write_controller_settings(persist)
+            except OSError as error:
+                raise ValueError('Could not persist settings: ' + str(error))
 
     def update_bias(self, front=None, back=None):
         with self._lock:
@@ -227,6 +250,11 @@ class Driver:
         lo, hi = SPOT_SCALE_RANGE
         with self._lock:
             self._spot_scale = max(lo, min(hi, float(value)))
+            snapshot = self._spot_scale
+        try:
+            hardware.write_controller_settings({'spot_scale': snapshot})
+        except OSError as error:
+            raise ValueError('Could not persist spot_scale: ' + str(error))
 
     def request_wiggle(self):
         with self._lock:
@@ -394,7 +422,7 @@ class Driver:
             return 0.0
         # Rescale the live range so the dead zone doesn't create a dead step.
         scaled = (magnitude - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)
-        return math.copysign(scaled * STRIDE_MAX_MM, axis_value)
+        return math.copysign(scaled * self._stride_max_mm, axis_value)
 
     def _stick_axis(self, axis_value):
         """Dead-zoned, rescaled axis value in -1..+1 (unit-free)."""
@@ -568,9 +596,11 @@ def create_app(bus):
 
     @app.post('/control')
     def _control():
-        """Walktester-matching tuning: speed, lift_mm, stride_scale."""
+        """Walktester-matching tuning: stride_max_mm (max joystick stride),
+        speed, lift_mm, stride_scale. All persisted to calibration.json."""
         data = request.get_json(silent=True) or {}
         driver.update_tuning(
+            stride_max_mm=data.get('stride_max_mm'),
             speed=data.get('speed'),
             lift_mm=data.get('lift_mm'),
             stride_scale=data.get('stride_scale'))
@@ -695,6 +725,10 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
 .bias .val{font-size:12px;color:#edf2fa;font-variant-numeric:tabular-nums}
 .sticklabels{display:flex;justify-content:space-around;width:100%;color:#9fb1ce;font-size:11px;letter-spacing:1.5px;text-transform:uppercase;margin-top:2px}
 #status{font-size:11px;color:#fde68a;min-height:1.2em}
+.spot-scale-wrap[hidden]{display:none !important}
+.spot-scale-wrap{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:#9fb1ce;text-transform:uppercase;letter-spacing:1.4px}
+.spot-scale-wrap input{width:120px;accent-color:#f59e0b}
+.settings-overlay[hidden]{display:none !important}
 .settings-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:20px;overflow:auto}
 .settings-modal{background:#1c293c;border:1px solid #34455d;border-radius:14px;padding:18px 22px;max-width:420px;width:100%;max-height:90vh;overflow:auto}
 .settings-modal h3{margin:0 0 10px;display:flex;align-items:center;justify-content:space-between}
@@ -703,7 +737,9 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
 .settings-modal label span{float:right;color:#edf2fa;font-variant-numeric:tabular-nums}
 .settings-modal input[type=range]{width:100%;accent-color:#60a5fa}
 .settings-modal .hint{color:#8ea0bd;font-size:12px}
-.x-close{background:transparent !important;color:#9fb1ce;font-size:24px;padding:0 !important;line-height:1;cursor:pointer;border:0}
+.x-close{background:transparent !important;color:#edf2fa;font-size:28px;min-width:44px;min-height:44px;padding:0 !important;margin:0 !important;line-height:1;cursor:pointer;border:0;display:flex;align-items:center;justify-content:center}
+.x-close:active{background:#334 !important;border-radius:8px}
+.settings-done{display:block;width:100%;margin-top:18px !important;background:#2563eb;padding:14px !important}
 </style>
 
 <div class="rotate-hint"><div><strong>Rotate to landscape</strong><br><br>Controller is designed for landscape phones.</div></div>
@@ -746,8 +782,8 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
           <span class="val" id="bias-back-val">0 mm</span>
         </label>
       </div>
-      <label id="spot-scale-wrap" hidden style="display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:#9fb1ce;text-transform:uppercase;letter-spacing:1.4px">Spot stride
-        <input id="spot-scale" type="range" min="0.3" max="1.5" step="0.05" value="1.0" style="width:120px;accent-color:#f59e0b">
+      <label id="spot-scale-wrap" class="spot-scale-wrap" hidden>Spot stride
+        <input id="spot-scale" type="range" min="0.3" max="1.5" step="0.05" value="1.0">
         <span class="val" id="spot-scale-val">×1.00</span>
       </label>
     </div>
@@ -765,7 +801,10 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
 <div class="settings-overlay" id="settings-overlay" hidden>
   <div class="settings-modal">
     <h3>Trot settings <button class="x-close" id="close-settings" aria-label="Close">×</button></h3>
-    <p class="hint">Same knobs walktester exposes. Takes effect on the next cycle.</p>
+    <p class="hint">Same knobs walktester exposes. Saved to <code>calibration.json</code> — survives <code>bricq update</code>.</p>
+    <label>Max stride (mm) <span id="s-max-val">90</span>
+      <input id="s-max" type="range" min="10" max="110" step="1" value="90">
+    </label>
     <label>Speed × <span id="s-speed-val">1.5</span>
       <input id="s-speed" type="range" min="0.5" max="3" step="0.1" value="1.5">
     </label>
@@ -785,6 +824,7 @@ html,body{margin:0;padding:0;height:100vh;height:100dvh;overflow:hidden;backgrou
     <label>Back-right × <span id="s-br-val">1.00</span>
       <input id="s-br" type="range" min="0.5" max="2" step="0.05" value="1" data-leg="back-right">
     </label>
+    <button type="button" id="settings-done" class="settings-done">Done</button>
   </div>
 </div>
 
@@ -994,19 +1034,25 @@ wiggleBtn.addEventListener('click',async()=>{
 const settingsBtn=document.getElementById('settings-btn');
 const settingsOverlay=document.getElementById('settings-overlay');
 const closeSettingsBtn=document.getElementById('close-settings');
+const sMax=document.getElementById('s-max');
+const sMaxVal=document.getElementById('s-max-val');
 const sSpeed=document.getElementById('s-speed');
 const sLift=document.getElementById('s-lift');
 const sSpeedVal=document.getElementById('s-speed-val');
 const sLiftVal=document.getElementById('s-lift-val');
+const doneBtn=document.getElementById('settings-done');
 const strideLegs={'front-left':['s-fl','s-fl-val'],'front-right':['s-fr','s-fr-val'],'back-left':['s-bl','s-bl-val'],'back-right':['s-br','s-br-val']};
 
 settingsBtn.addEventListener('click',()=>{settingsOverlay.hidden=false;});
 closeSettingsBtn.addEventListener('click',()=>{settingsOverlay.hidden=true;});
+doneBtn.addEventListener('click',()=>{settingsOverlay.hidden=true;});
 settingsOverlay.addEventListener('click',ev=>{if(ev.target===settingsOverlay)settingsOverlay.hidden=true;});
 
 function pushTuning(body){
   post('/control',body).then(render).catch(e=>setStatus('settings: '+e.message));
 }
+sMax  .addEventListener('input',()=>{sMaxVal  .textContent=sMax.value;});
+sMax  .addEventListener('change',()=>pushTuning({stride_max_mm:Number(sMax.value)}));
 sSpeed.addEventListener('input',()=>{sSpeedVal.textContent=Number(sSpeed.value).toFixed(1);});
 sLift .addEventListener('input',()=>{sLiftVal .textContent=sLift.value;});
 sSpeed.addEventListener('change',()=>pushTuning({speed:Number(sSpeed.value)}));
@@ -1018,6 +1064,9 @@ for(const [leg,[id,vid]] of Object.entries(strideLegs)){
   el.addEventListener('change',()=>pushTuning({stride_scale:{[leg]:Number(el.value)}}));
 }
 function refreshSettings(s){
+  if(s.stride_max_mm!=null&&document.activeElement!==sMax){
+    sMax.value=s.stride_max_mm; sMaxVal.textContent=s.stride_max_mm;
+  }
   if(s.speed!=null&&document.activeElement!==sSpeed){
     sSpeed.value=s.speed; sSpeedVal.textContent=Number(s.speed).toFixed(1);
   }
