@@ -21,7 +21,7 @@ def rig(monkeypatch):
 
 
 def arm(d, post, gait='trot'):
-    return post('arm', gait=gait, generation=d.generation, stride=65,
+    return post('arm', gait=gait, generation=d.generation, stride=80,
                 lift=8 if gait == 'trot' else 9, period=.8 if gait == 'trot' else 2)
 
 
@@ -60,7 +60,7 @@ def test_phone(rig, gait):
 @pytest.mark.parametrize('gait,minimum', [('trot', .5), ('crawl', 1.)])
 def test_fast_cycle(rig, gait, minimum):
     d, client, post, advance = rig
-    settings = dict(gait=gait, generation=d.generation, stride=65, lift=10)
+    settings = dict(gait=gait, generation=d.generation, stride=80, lift=10)
     assert post('arm', period=minimum-.05, **settings).status_code == 409
     assert not d.bus.calls
     token = post('arm', period=minimum, **settings).json['token']
@@ -105,8 +105,8 @@ def test_wiggle(rig, end):
 
 def test_stride_limit(rig):
     d, client, post, advance = rig
-    assert b'id="stride" type="range" min="4" max="65" value="12"' in client.get('/').data
-    assert post('arm', generation=d.generation, gait='trot', stride=65.1,
+    assert b'id="stride" type="range" min="4" max="80" value="12"' in client.get('/').data
+    assert post('arm', generation=d.generation, gait='trot', stride=80.1,
                 lift=6, period=1).status_code == 409
     advance()
     assert not d.bus.calls

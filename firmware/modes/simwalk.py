@@ -65,7 +65,7 @@ def preflight(data):
     gait = data.get('gait')
     if gait not in ('trot', 'crawl'):
         raise ValueError('Select trot or crawl')
-    settings = (gait, number(data, 'stride', 4, 65), number(data, 'lift', 2, 10),
+    settings = (gait, number(data, 'stride', 4, 80), number(data, 'lift', 2, 10),
                 number(data, 'period', .5 if gait == 'trot' else 1, 3))
     # Sample both directions and the stationary inside pair. Live frames
     # are checked again by leg_command, including the current channel trims.
@@ -298,7 +298,7 @@ small{color:#abc0c8;display:block;margin:10px 0}
 <small id="now" role="status"></small>
 <a href="/player" target="_blank" rel="noopener" style="color:#8ae5cd">Open music library &amp; volume</a>
 <fieldset id="tuning">
-<label>Stride<input id="stride" type="range" min="4" max="65" value="12"><output></output></label>
+<label>Stride<input id="stride" type="range" min="4" max="80" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>
 <label>Cycle<input id="period" type="range" min="0.5" max="3" step="0.05" value="1.2"><output></output></label>
 <small>Shorter cycles are faster. Try a short stride first. Long strides can hit the servo rate limit.</small>

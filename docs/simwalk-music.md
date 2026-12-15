@@ -46,4 +46,4 @@ On the Pi, use `bricq music` to list songs and `bricq music "My song.mp3"` for s
 
 ## Movement
 
-Stand first, release the sticks, then tap Wiggle for two sways over 2.4 seconds. STOP or loss of the control heartbeat interrupts the sway. The stride range is 4–65 mm. The default stays at 12 mm. Long strides at short cycle times can hit the rate limiter.
+Stand first, release the sticks, then tap Wiggle for two sways over 2.4 seconds. STOP or loss of the control heartbeat interrupts the sway. The stride range is 4–80 mm. The default stays at 12 mm. Long strides at short cycle times can hit the rate limiter.
