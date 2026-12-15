@@ -1,12 +1,18 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('wifi','status','login','push','music')][string]$Command = 'status',
+    [ValidateSet('wifi','status','login','push','music','camera')][string]$Command = 'status',
     [string]$Action = 'on',
     [string]$Song
 )
 $ErrorActionPreference = 'Stop'
 $usb = '10.12.194.1'
 try {
+    if ($Command -eq 'camera') {
+        . "$PSScriptRoot\bricq-push.ps1"
+        . "$PSScriptRoot\bricq-camera.ps1"
+        Invoke-BricqCamera -Action $Action -UsbAddress $usb
+        exit 0
+    }
     if ($Command -eq 'music') {
         . "$PSScriptRoot\bricq-push.ps1"
         . "$PSScriptRoot\bricq-music.ps1"

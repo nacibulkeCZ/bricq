@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101619"><title>BRICQ Camera</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101619;color:#f0f7f5;font:16px system-ui}
+main{width:min(94%,760px);margin:0 auto;padding:24px 0}
+header,.buttons{display:flex;align-items:center;gap:12px;justify-content:space-between}
+header{margin-bottom:20px}b{letter-spacing:1.6px}header span{color:#a1f5c5;font-size:13px}
+figure{margin:0;aspect-ratio:4/3;position:relative;background:#070c0f;border:1px solid #35454b;border-radius:20px;overflow:hidden;display:grid;place-items:center}
+img{position:absolute;width:100%;height:100%;object-fit:contain}
+#empty{text-align:center;color:#abc0c8}svg{display:block;width:52px;margin:0 auto 12px;color:#a1f5c5}
+input,button,a{font:inherit;border:0;border-radius:14px;padding:15px;min-height:54px}
+input{width:100%;background:#202d33;color:white;margin:8px 0 16px}
+button,a{font-weight:700;cursor:pointer;text-align:center}
+button{background:#a1f5c5;color:#0a2720;flex:1}
+a{background:#2b3a41;color:white;text-decoration:none}
+button:disabled{opacity:.55}p{color:#b4c6cc;font-size:14px;min-height:20px;overflow-wrap:anywhere}
+small{display:block;text-align:center;color:#93a9b0;margin-top:18px}
+[hidden]{display:none}
+</style></head>
+<body><main>
+<header><b>BRICQ / CAMERA</b><span>STILL PHOTO</span></header>
+<figure><div id="empty"><svg viewBox="0 0 48 40" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M5 10h8l4-6h14l4 6h8v26H5z"/><circle cx="24" cy="22" r="9"/></svg>No photo yet</div>
+<img id="photo" hidden alt="Latest photo from BRICQ"></figure>
+<p id="status" role="status">Ready to capture</p>
+<form id="camera">
+<label id="pair">Pairing code from terminal<input type="text" id="code" maxlength="12" autocomplete="off" placeholder="Enter code"></label>
+<div class="buttons"><button id="take">Take photo</button><a id="save" hidden>Save JPEG</a></div>
+</form>
+<small>Photos stay in this tab until you save them.</small>
+</main><script>
+const el=id=>document.getElementById(id);
+const input=el('code'), image=el('photo'), button=el('take'), save=el('save');
+const say=msg=>el('status').textContent=msg;
+input.value=location.hash.slice(1)||sessionStorage.cameraKey||'';
+if(location.hash)history.replaceState(null,'',location.pathname);
+el('pair').hidden=!!input.value;
+let current='';
+el('camera').onsubmit=async event=>{
+  event.preventDefault();
+  const key=input.value.trim().toLowerCase();
+  if(!key){say('Enter the pairing code first.');input.focus();return}
+  button.disabled=true;button.textContent='Capturing…';say('Waiting for exposure…');
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),25000);
+  try{
+    const r=await fetch('/photo',{method:'POST',headers:{'X-Camera-Code':key},signal:controller.signal});
+    if(r.status===403){el('pair').hidden=false;delete sessionStorage.cameraKey;input.select()}
+    if(!r.ok)throw Error((await r.json()).error||'Capture failed');
+    const blob=await r.blob(),url=URL.createObjectURL(blob);
+    const test=new Image();test.src=url;
+    try{await test.decode()}catch{URL.revokeObjectURL(url);throw Error('Incomplete JPEG. Try again.')}
+    if(current)URL.revokeObjectURL(current);
+    current=url;image.src=url;image.hidden=false;el('empty').hidden=true;
+    save.href=url;save.download='BRICQ-'+new Date().toISOString().replace(/[:.]/g,'-')+'.jpg';save.hidden=false;
+    sessionStorage.cameraKey=key;el('pair').hidden=true;
+    say(test.naturalWidth+' × '+test.naturalHeight+' px · '+(blob.size/1048576).toFixed(2)+' MiB');
+  }catch(e){say((e.name==='AbortError'?'Connection timed out.':e.message)+(current?' Previous photo shown.':''))}
+  finally{clearTimeout(timeout);button.disabled=false;button.textContent='Take photo'}
+};
+</script></body></html>
