@@ -14,6 +14,24 @@ import urllib.request
 
 ROOT = Path.home() / '.local/share/bricq/music'
 FORMATS = {'.mp3', '.wav', '.flac', '.ogg', '.m4a'}
+MAX_VOLUME = 30  # Software attenuation only. This cannot protect against DC faults.
+
+
+def check_shutdown(tree=Path('/proc/device-tree')):
+    # Check the booted device tree, not a pending change to config.txt.
+    for prop in tree.rglob('sdmode-gpio*'):
+        if prop.name not in ('sdmode-gpio', 'sdmode-gpios'):
+            continue
+        compatible = prop.parent / 'compatible'
+        if not compatible.exists() or b'maxim,max98357a' not in compatible.read_bytes().split(b'\0'):
+            continue
+        status = prop.parent / 'status'
+        if status.exists() and status.read_bytes().rstrip(b'\0') not in (b'ok', b'okay'):
+            continue
+        spec = prop.read_bytes()
+        if len(spec) == 12 and int.from_bytes(spec[4:8], 'big') == 17 and spec[8:] == bytes(4):
+            return
+    raise ValueError('Playback locked. Check MAX98357A SD wiring, run bricq music setup and reboot.')
 
 
 def valid(name):
@@ -57,10 +75,12 @@ class Player:
         self.track = self.error = ''
         self.paused = self.muted = False
         self.position = self.duration = 0
-        self.volume = 30
+        self.volume = 10
         self.serial = 0
         try:
-            self.volume = max(0, min(100, int((ROOT / '.volume').read_text())))
+            saved = int((ROOT / '.volume').read_text())
+            if 0 <= saved <= MAX_VOLUME:
+                self.volume = saved
         except (ValueError, OSError):
             pass
 
@@ -92,6 +112,7 @@ class Player:
             if not exe:
                 raise ValueError('Install mpv with bricq music setup')
             card = device()
+            check_shutdown()
             self.stop()
             # Inherited socket pair keeps the full mpv command interface private.
             self.link, child = socket.socketpair()
@@ -144,8 +165,8 @@ class Player:
             elif op == 'stop':
                 self.stop()
             elif op == 'volume':
-                if type(value) is not int or not 0 <= value <= 100:
-                    raise ValueError('Volume must be 0 to 100')
+                if type(value) is not int or not 0 <= value <= MAX_VOLUME:
+                    raise ValueError(f'Volume must be 0 to {MAX_VOLUME}')
                 if self.track:
                     self.command('set_property', 'volume', value)
                 self.volume = value
@@ -232,7 +253,7 @@ def register(app, player, standalone=False):
                 data = request.get_json()
                 if not isinstance(data, dict):
                     raise ValueError('Expected JSON')
-                if data.get('op') not in ('play', 'stop') and not authorized:
+                if data.get('op') != 'stop' and not authorized:
                     abort(403)
                 player.control(data)
             return jsonify(player.status(detail)), {'Cache-Control': 'no-store'}
@@ -353,8 +374,9 @@ def main(args):
             raise
     player = Player()
     try:
+        proc = player.play(name)
         print('Playing', name, '- Ctrl+C to stop', flush=True)
-        if player.play(name).wait():
+        if proc.wait():
             raise ValueError('Playback failed. Check audio permissions and file format.')
     finally:
         player.stop()

@@ -57,7 +57,7 @@ def test_phone(rig, gait):
     assert post('drive', token=token, seq=17, forward=1, turn=0).status_code == 409
 
 
-@pytest.mark.parametrize('gait,minimum', [('trot', .5), ('crawl', 1.)])
+@pytest.mark.parametrize('gait,minimum', [('trot', .5), ('crawl', .4)])
 def test_fast_cycle(rig, gait, minimum):
     d, client, post, advance = rig
     settings = dict(gait=gait, generation=d.generation, stride=80, lift=10)
@@ -74,8 +74,25 @@ def test_fast_cycle(rig, gait, minimum):
         assert max(abs(d.positions[ch]-v) for ch, v in previous.items()) <= 5
         if frame == 7:
             assert d.positions != d.rest and d.single
+    assert client.get('/state').json['limited']
     advance(10)
     assert d.positions == d.rest and d.state == 'Standing' and not d.single
+
+
+@pytest.mark.parametrize('period,frames', [(.4, 4), (.5, 5)])
+def test_quick_crawl(rig, period, frames):
+    d, client, post, advance = rig
+    token = post('arm', gait='crawl', generation=d.generation, stride=80,
+                 lift=6, period=period).json['token']
+    advance()
+    for seq in range(1, 9):
+        post('drive', token=token, seq=seq, forward=1, turn=0)
+        advance(frames)
+    assert min(d.phase, 1-d.phase) < 1e-6
+    assert d.snapshot()['limited']
+    advance(36)
+    assert d.state == 'Link lost' and d.positions == d.rest
+    assert not d.snapshot()['limited']
 
 
 @pytest.mark.parametrize('end', ['finish', 'stop', 'timeout'])

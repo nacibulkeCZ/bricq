@@ -55,7 +55,8 @@ footer{justify-content:space-between;margin-top:12px;font-size:13px}#note{overfl
 <button id="next" class="icon" aria-label="Next song"></button>
 <button id="stop" class="icon" aria-label="Stop playback"></button>
 </div>
-<div class="row"><button id="mute">Mute</button><input id="volume" aria-label="Volume" type="range" min="0" max="100" value="30"><output id="level">30%</output></div>
+<div class="row"><button id="mute">Mute</button><input id="volume" aria-label="Volume" type="range" min="0" max="30" value="10"><output id="level">10%</output></div>
+<small>Volume capped at 30%. Use Stop to close the audio stream.</small>
 </section>
 <section id="library">
 <div class="row spread"><h2>Library <small id="count"></small></h2><button id="add" class="primary">+ Upload</button></div>

@@ -31,6 +31,8 @@ def test_transfer(web):
     page.close()
     assert c.get('/player/local', headers={'X-Bricq-Local': '1'}).status_code == 403
     assert c.get('/music?detail=1').status_code == 403
+    assert c.post('/music', json=dict(op='play', name='song.mp3')).status_code == 403
+    assert c.post('/music', json=dict(op='stop')).status_code == 200
     assert c.post('/player/upload').status_code == 403
     assert c.post('/command', data=b'x'*1030, content_type='application/json').status_code == 413
     song = 'Tichá noc & bass.mp3'
@@ -68,9 +70,11 @@ def test_live_controls(web):
     def op(name, value=None):
         return c.post('/music?detail=1', headers=headers, json=dict(op=name, value=value))
 
-    assert op('volume', 101).status_code == 400
-    assert op('volume', 44).json['volume'] == 44
-    assert music.Player().volume == 44
+    (music.ROOT / '.volume').write_text('100')
+    assert music.Player().volume == 10
+    assert op('volume', 31).status_code == 400
+    assert op('volume', 30).json['volume'] == 30
+    assert music.Player().volume == 30
     assert op('seek', 1).status_code == 400
     player.process = Mock()
     player.process.poll.return_value = None
@@ -90,13 +94,13 @@ def test_live_controls(web):
                 peer.sendall(b'{"event":"file-loaded"}' + b'\n' + json.dumps(answer).encode() + b'\n')
     thread = threading.Thread(target=fake_mpv, daemon=True)
     thread.start()
-    assert op('volume', 48).json['duration'] == 190
+    assert op('volume', 18).json['duration'] == 190
     assert op('pause', True).json['paused']
     assert op('mute', True).json['muted']
     assert op('seek', 65).status_code == 200
     assert op('seek', 192).status_code == 400
     assert op('pause', False).json['paused'] is False
-    assert ['set_property', 'volume', 48] in seen
+    assert ['set_property', 'volume', 18] in seen
     assert ['seek', 65, 'absolute'] in seen
     assert ['set_property', 'pause', False] in seen
     assert not player.process.terminate.called

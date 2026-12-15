@@ -1,6 +1,8 @@
 # BRICQ speaker and Simwalk
 
-Use the I²S MAX98357A breakout with BCLK on GPIO18 (pin 12), LRCLK on GPIO19 (pin 35), and DIN on GPIO21 (pin 40). Use a common ground. This configuration assumes the board enables SD_MODE by default. Disconnect power before changing wiring. See the [breakout guide](https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/raspberry-pi-wiring).
+Use the I²S MAX98357A breakout with BCLK on GPIO18 (pin 12), LRCLK on GPIO19 (pin 35), and DIN on GPIO21 (pin 40). Use a common ground for the Pi and amplifier. Connect the speaker only across the two amplifier outputs. Disconnect battery and USB before changing wiring. See the [breakout guide](https://learn.adafruit.com/adafruit-max98357-i2s-class-d-mono-amp/raspberry-pi-wiring).
+
+After overheating, leave the speaker and amplifier disconnected until inspected. The software cannot detect a damaged coil, a failed output stage or DC across the speaker. Before enabling sound verify that GPIO17 (physical pin 11) is unused and the module has an SD_MODE input compatible with 3.3 V control. Never tie a GPIO to a 5 V rail. The SD control connection requires verification on the actual board. The kernel manages shutdown on stream stop. Mute does not close the stream. Driving SD high may select the left channel.
 
 ## Installation
 
@@ -8,10 +10,12 @@ From the updated repository in Windows PowerShell, run each command separately. 
 
 1. Run `./tools/install-windows-command.ps1` to refresh the Windows command.
 2. Run `bricq push` to install this firmware on the Pi.
-3. Run `bricq music setup` once. The default admin account is `stepanek@bricq.local`. To override it use `bricq music setup username@hostname`. This installs mpv and alsa-utils, adds bricq to the audio group, and enables the MAX98357A overlay with no SD_MODE GPIO. It backs up config.txt next to the original before adding the overlay.
+3. Only after verifying SD_MODE wiring, run `bricq music setup` and confirm GPIO17. The default admin account is `stepanek@bricq.local`. To override it use `bricq music setup username@hostname`. This installs mpv and alsa-utils, adds bricq to the audio group and configures `dtoverlay=max98357a,sdmode-pin=17`. The old no-sdmode configuration is backed up as config.txt.before-bricq-shutdown before migration. Playback stays locked until the running device tree shows the expected configuration. This check cannot verify a physical connection.
 4. Reboot the Pi from the admin account. After reboot, use `ssh bricq "aplay -l"` to check for MAX98357A. If missing, check the overlay and boot configuration. Card detection alone cannot confirm the wiring.
 
 ## Music commands
+
+The software volume limit is 30%. The initial level is 10% if no level is saved or the saved level exceeds the cap. This does not limit electrical fault current. Simwalk requests the terminal music code on first remote Play. Stop song remains available without pairing.
 
 Run `bricq music web` in Windows PowerShell to open the player automatically.
 Leave that window open during standalone playback. From a Pi terminal the same
@@ -45,5 +49,7 @@ MP3, WAV, FLAC, OGG and M4A files are stored in `~/.local/share/bricq/music` on 
 On the Pi, use `bricq music` to list songs and `bricq music "My song.mp3"` for standalone playback. Stop standalone playback before starting Simwalk. For phone playback, run `bricq simwalk`, open [the controls](http://bricq.local:5000) and select a song. Play and Stop song operate independently of motor controls. Only use the unauthenticated controller on a trusted network.
 
 ## Movement
+
+Crawl cycles span 0.40–3.00 s and trot cycles span 0.50–3.00 s. The pace display divides the full stride by the stance time. It assumes straight travel at full stick, no slipping and perfect tracking. The Rate limited indicator appears for 0.6 seconds after a walking command exceeds the 5-degree limit per update. It cannot measure physical speed or detect slipping.
 
 Stand first, release the sticks, then tap Wiggle for two sways over 2.4 seconds. STOP or loss of the control heartbeat interrupts the sway. The stride range is 4–80 mm. The default stays at 12 mm. Long strides at short cycle times can hit the rate limiter.

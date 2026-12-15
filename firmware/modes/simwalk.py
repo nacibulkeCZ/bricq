@@ -66,7 +66,7 @@ def preflight(data):
     if gait not in ('trot', 'crawl'):
         raise ValueError('Select trot or crawl')
     settings = (gait, number(data, 'stride', 4, 80), number(data, 'lift', 2, 10),
-                number(data, 'period', .5 if gait == 'trot' else 1, 3))
+                number(data, 'period', .5 if gait == 'trot' else .4, 3))
     # Sample both directions and the stationary inside pair. Live frames
     # are checked again by leg_command, including the current channel trims.
     for direction in (-1, 0, 1):
@@ -85,15 +85,19 @@ class Driver:
         self.positions = {}
         self.rest = {}
         self.last = None
+        self.limited_until = 0
 
     def snapshot(self):
-        return dict(state=self.state, armed=bool(self.owner), generation=self.generation)
+        return dict(state=self.state, armed=bool(self.owner), generation=self.generation,
+                    limited=bool(self.owner and time.monotonic() < self.limited_until))
 
     def write(self, angles):
         for ch, angle in angles.items():
             previous = self.positions.get(ch)
             if previous is not None:
                 # Bound changes even after a late frame or a joystick reversal.
+                if abs(angle-previous) > 5 and self.state in ('Crawl', 'Trot', 'One cycle'):
+                    self.limited_until = time.monotonic() + .6
                 angle = max(previous-5, min(previous+5, angle))
             if angle != previous:
                 self.bus.set_angle(ch, angle)
@@ -127,6 +131,7 @@ class Driver:
             if self.owner or data.get('generation') != self.generation:
                 raise ValueError('Refresh status before starting')
             self.settings = preflight(data)
+            self.limited_until = 0
             self.rest = targets(self.settings, 0, 0, 0, 0)
             self.forward = self.turn = self.phase = self.blend = 0
             self.single = False
@@ -296,12 +301,15 @@ small{color:#abc0c8;display:block;margin:10px 0}
 <div class="row"><select id="songs" aria-label="Song"><option value="">No songs</option></select>
 <button id="play" disabled>Play</button><button id="silence">Stop song</button></div>
 <small id="now" role="status"></small>
+<label id="pairAudio" hidden style="display:none">Music code
+<input id="audioCode" type="text" maxlength="10" autocomplete="off" placeholder="From the Pi terminal"></label>
 <a href="/player" target="_blank" rel="noopener" style="color:#8ae5cd">Open music library &amp; volume</a>
 <fieldset id="tuning">
 <label>Stride<input id="stride" type="range" min="4" max="80" value="12"><output></output></label>
 <label>Lift<input id="lift" type="range" min="2" max="10" value="6"><output></output></label>
 <label>Cycle<input id="period" type="range" min="0.5" max="3" step="0.05" value="1.2"><output></output></label>
-<small>Shorter cycles are faster. Try a short stride first. Long strides can hit the servo rate limit.</small>
+<small id="pace"></small>
+<small>Shorter cycles are faster. If rate limited, shorten stride, lower lift or increase cycle time.</small>
 </fieldset>
 <small>Stop to tune. Hold the left stick to walk. One cycle moves forward automatically. Use on a trusted network.</small>
 <script>
@@ -312,15 +320,18 @@ function tune(){
   for(const id of ['stride','lift','period']){
     const e=el(id);e.nextElementSibling.value=e.value+(id==='period'?' s':' mm');
   }
+  const period=+el('period').value, stance=el('gait').value==='trot' ? 0.68 : 0.82;
+  const speed=+el('stride').value/(10*period*stance);
+  el('pace').textContent=(1/period).toFixed(2)+' cycles/s · Ideal full-stick speed '+speed.toFixed(1)+' cm/s';
 }
 el('gait').onchange=()=>{
   const trot=el('gait').value==='trot';
-  el('period').min=trot ? 0.5 : 1;el('period').value=trot?1.2:2.4;tune();
+  el('period').min=trot ? 0.5 : 0.4;el('period').value=trot?1.2:2.4;tune();
 };
 el('tuning').oninput=tune;tune();
 function display(s){
   generation=s.generation;
-  statusText(s.state);
+  statusText(s.state+(s.limited?' · Rate limited':''));
   el('arm').disabled=s.armed;
   el('tuning').disabled=el('gait').disabled=s.armed;
   ready=!!token && s.state==='Standing';
@@ -402,11 +413,20 @@ document.onvisibilitychange=()=>{if(document.hidden)leave()};
 let songList='',audioRequest=0;
 async function audio(op){
   const box=el('songs'), id=++audioRequest;
+  const code=el('audioCode').value.trim().toLowerCase()||sessionStorage.bricqCode||'';
   try{
-    const r=await fetch('/music',op?{method:'POST',headers:{'Content-Type':'application/json'},
+    const r=await fetch('/music',op?{method:'POST',headers:{'Content-Type':'application/json','X-Bricq-Code':code},
       body:JSON.stringify({op,name:box.value})}:{cache:'no-store'});
+    if(op==='play' && r.status===403){
+      el('pairAudio').hidden=false;el('pairAudio').style.display='flex';
+      throw Error('Enter the music pairing code and press Play again.');
+    }
     const s=await r.json();if(id!==audioRequest)return;
     if(!r.ok)throw Error(s.error||'Audio command failed');
+    if(op==='play'){
+      sessionStorage.bricqCode=code;el('audioCode').value='';
+      el('pairAudio').hidden=true;el('pairAudio').style.display='none';
+    }
     const key=JSON.stringify(s.songs);
     if(songList!==key){
       const old=box.value;
