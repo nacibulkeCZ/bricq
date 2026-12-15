@@ -12,6 +12,29 @@ BeforeAll {
     '' | Set-Content -Path (Join-Path $fakeRepo 'firmware\requirements.txt')
 }
 
+Describe 'Push transport output' {
+    It 'returns only a numeric zero when the Pi announces a healthy install' {
+        Mock ssh { $global:LASTEXITCODE = 0; 'BRICQ running: local-1b281ccd593d' }
+        $result = Invoke-Ssh -Arguments @('bricq', 'bricq install-local test')
+        $result | Should -BeOfType ([int])
+        $result | Should -Be 0
+    }
+
+    It 'preserves a nonzero exit even with progress output' {
+        Mock ssh { $global:LASTEXITCODE = 1; 'Restored previous healthy release.' }
+        $result = Invoke-Ssh -Arguments @('bricq', 'bricq install-local test')
+        $result | Should -BeOfType ([int])
+        $result | Should -Be 1
+    }
+
+    It 'keeps tar and scp progress out of their return values' {
+        Mock tar { $global:LASTEXITCODE = 0; 'packing' }
+        Mock scp { $global:LASTEXITCODE = 0; 'uploaded' }
+        (Invoke-Tar -Arguments @('test')) | Should -Be 0
+        (Invoke-Scp -Arguments @('test')) | Should -Be 0
+    }
+}
+
 Describe 'Invoke-BricqPush' {
     BeforeEach {
         Mock -CommandName Invoke-Tar -MockWith { 0 }

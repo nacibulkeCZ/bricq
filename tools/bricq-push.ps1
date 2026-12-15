@@ -7,21 +7,23 @@
 # routes to the wrong host and makes the install step fail with no output.
 $script:CommonSshOpts = @('-o', 'AddressFamily=inet')
 
+# Native stdout is progress for the user. Only the integer exit code belongs
+# on the success stream or callers receive an array (e.g. "BRICQ running", 0).
 function Invoke-Ssh {
     param([string[]]$Arguments)
-    & ssh @Arguments
+    & ssh @Arguments | Out-Host
     return $LASTEXITCODE
 }
 
 function Invoke-Scp {
     param([string[]]$Arguments)
-    & scp @Arguments
+    & scp @Arguments | Out-Host
     return $LASTEXITCODE
 }
 
 function Invoke-Tar {
     param([string[]]$Arguments)
-    & tar @Arguments
+    & tar @Arguments | Out-Host
     return $LASTEXITCODE
 }
 
