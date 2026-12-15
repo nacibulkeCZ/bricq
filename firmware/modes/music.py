@@ -14,7 +14,8 @@ import urllib.request
 
 ROOT = Path.home() / '.local/share/bricq/music'
 FORMATS = {'.mp3', '.wav', '.flac', '.ogg', '.m4a'}
-MAX_VOLUME = 30  # Software attenuation only. This cannot protect against DC faults.
+MAX_VOLUME = 100
+MAX_RESTORE_VOLUME = 30  # Avoid resuming a loud session on the next launch.
 
 
 def check_shutdown(tree=Path('/proc/device-tree')):
@@ -79,7 +80,7 @@ class Player:
         self.serial = 0
         try:
             saved = int((ROOT / '.volume').read_text())
-            if 0 <= saved <= MAX_VOLUME:
+            if 0 <= saved <= MAX_RESTORE_VOLUME:
                 self.volume = saved
         except (ValueError, OSError):
             pass

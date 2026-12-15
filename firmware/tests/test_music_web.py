@@ -28,6 +28,7 @@ def test_transfer(web):
     c, headers, player = web
     page = c.get('/player')
     assert b'id="volume"' in page.data and headers['X-Bricq-Code'].encode() not in page.data
+    assert b'id="volume" aria-label="Volume" type="range" min="0" max="100"' in page.data
     page.close()
     assert c.get('/player/local', headers={'X-Bricq-Local': '1'}).status_code == 403
     assert c.get('/music?detail=1').status_code == 403
@@ -72,7 +73,10 @@ def test_live_controls(web):
 
     (music.ROOT / '.volume').write_text('100')
     assert music.Player().volume == 10
-    assert op('volume', 31).status_code == 400
+    for bad in (-1, 101, True, 50.5):
+        assert op('volume', bad).status_code == 400
+    assert op('volume', 0).json['volume'] == 0
+    assert op('volume', 31).json['volume'] == 31
     assert op('volume', 30).json['volume'] == 30
     assert music.Player().volume == 30
     assert op('seek', 1).status_code == 400
@@ -95,6 +99,9 @@ def test_live_controls(web):
     thread = threading.Thread(target=fake_mpv, daemon=True)
     thread.start()
     assert op('volume', 18).json['duration'] == 190
+    assert op('volume', 100).json['volume'] == 100
+    assert ['set_property', 'volume', 100] in seen
+    assert music.Player().volume == 10
     assert op('pause', True).json['paused']
     assert op('mute', True).json['muted']
     assert op('seek', 65).status_code == 200

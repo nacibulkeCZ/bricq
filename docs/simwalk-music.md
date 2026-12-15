@@ -15,7 +15,7 @@ From the updated repository in Windows PowerShell, run each command separately. 
 
 ## Music commands
 
-The software volume limit is 30%. The initial level is 10% if no level is saved or the saved level exceeds the cap. This does not limit electrical fault current. Simwalk requests the terminal music code on first remote Play. Stop song remains available without pairing.
+Volume ranges from 0% to 100%. A new player session restores saved values through 30% and starts at 10% otherwise. The slider cannot limit electrical fault current. Simwalk requests the terminal music code on first remote Play. Stop song remains available without pairing.
 
 Run `bricq music web` in Windows PowerShell to open the player automatically.
 Leave that window open during standalone playback. From a Pi terminal the same
@@ -30,8 +30,8 @@ library link or run `bricq music web` from Windows to open the existing player.
 If you started standalone music first, close it with Ctrl+C before starting
 Simwalk. Switching away from the driving page stops motion.
 
-Use the volume slider during playback. The Pi saves the level for the next
-song and the next session. Mute is temporary. Select a song to play, then
+Use the volume slider during playback. The level carries over between
+songs in the current session. Mute is temporary. Select a song to play, then
 pause, resume, seek, skip or stop. Drop files or choose Upload to transfer
 one or more local songs up to 64 MiB each. The web page rejects duplicate
 names. The down arrow downloads a copy from the Pi. The bin permanently
